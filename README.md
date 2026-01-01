@@ -1,8 +1,8 @@
-# SpaceScope 🌌
+# SpaceScope
 
 **SpaceScope** is a beautiful, modern disk usage visualizer built with **Electron** and **React**. It transforms your file system into a vibrant, interactive sunburst chart, allowing you to intuitively explore and manage your storage space.
 
-![SpaceScope Screenshot](https://via.placeholder.com/1200x600?text=SpaceScope+Preview) *[Replace with actual screenshot]*
+![SpaceScope Screenshot](assets/screenshot.png)
 
 ## ✨ Features
 
