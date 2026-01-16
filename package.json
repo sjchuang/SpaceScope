@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build:react": "tsc && vite build",
-    "build:electron": "esbuild electron/main.ts --bundle --platform=node --outfile=dist-electron/main.js --external:electron && esbuild electron/preload.ts --bundle --platform=node --outfile=dist-electron/preload.js --external:electron",
+    "build:electron": "esbuild electron/main.ts --bundle --platform=node --outfile=dist-electron/main.js --external:electron --external:better-sqlite3 && esbuild electron/preload.ts --bundle --platform=node --outfile=dist-electron/preload.js --external:electron",
     "build": "npm run build:react && npm run build:electron",
     "start": "npm run build && electron dist-electron/main.js",
     "test": "echo \"Error: no test specified\" && exit 1"
@@ -15,19 +15,25 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
+    "better-sqlite3": "^12.5.0",
     "clsx": "^2.1.0",
     "d3": "^7.8.5",
+    "fluent-ffmpeg": "^2.1.3",
     "framer-motion": "^11.0.3",
     "lucide-react": "^0.314.0",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
-    "tailwind-merge": "^2.2.1"
+    "tailwind-merge": "^2.2.1",
+    "uuid": "^13.0.0"
   },
   "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
     "@types/d3": "^7.4.3",
+    "@types/fluent-ffmpeg": "^2.1.28",
     "@types/node": "^20.11.10",
     "@types/react": "^18.2.48",
     "@types/react-dom": "^18.2.18",
+    "@types/uuid": "^10.0.0",
     "@vitejs/plugin-react": "^4.2.1",
     "autoprefixer": "^10.4.17",
     "electron": "^28.2.0",

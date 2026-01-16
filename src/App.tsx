@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { SunburstChart } from './components/SunburstChart'
-import { ChevronRight, Folder, ArrowLeft, Trash2, ExternalLink, FileText, Film, Image as ImageIcon, Music, ChevronLeft } from 'lucide-react'
+import { ChevronRight, Folder, ArrowLeft, Trash2, ExternalLink, FileText, Film, Image as ImageIcon, Music, ChevronLeft, Settings, X, Ghost, Scan, Square } from 'lucide-react'
 
 // Helper to format bytes
 const formatBytes = (bytes: number, decimals = 2) => {
@@ -29,6 +29,118 @@ function App() {
     // Track hover for side panel details
     const [hoveredNode, setHoveredNode] = useState<any>(null)
     const [previewContent, setPreviewContent] = useState<string | null>(null)
+
+    // Settings
+    const [showSettings, setShowSettings] = useState(false)
+    const [ghostFileDetectionEnabled, setGhostFileDetectionEnabled] = useState(false)
+    const [ollamaInstalled, setOllamaInstalled] = useState<boolean | null>(null)
+
+    // Ghost Scanning State
+    const [isGhostScanning, setIsGhostScanning] = useState(false)
+    const [ghostScanProgress, setGhostScanProgress] = useState({ current: 0, total: 0, currentFile: '', status: '' })
+    const [importanceMap, setImportanceMap] = useState<Map<string, number>>(new Map())
+
+    // Ghost Settings (configurable)
+    const [llmModel, setLlmModel] = useState('gpt-oss:20b')
+    const [vlmModel, setVlmModel] = useState('devstral-small-2:24b')
+    const [videoFrameCount, setVideoFrameCount] = useState(10)
+    const [importanceRules, setImportanceRules] = useState('')
+
+    // Scan results
+    const [scanResults, setScanResults] = useState<any[]>([])
+    const [showResults, setShowResults] = useState(false)
+    const [sortField, setSortField] = useState<'importance' | 'size' | 'name' | 'modifiedAt'>('importance')
+    const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
+
+    // Init settings
+    useState(() => {
+        const initSettings = async () => {
+            // Check Ollama status
+            const hasOllama = await window.ipcRenderer.invoke('check-ollama')
+            setOllamaInstalled(hasOllama)
+
+            // Load saved preference or default based on Ollama
+            const saved = localStorage.getItem('ghostFileDetectionEnabled')
+            if (saved !== null) {
+                setGhostFileDetectionEnabled(saved === 'true')
+            } else {
+                setGhostFileDetectionEnabled(hasOllama)
+                localStorage.setItem('ghostFileDetectionEnabled', String(hasOllama))
+            }
+
+            // Load ghost settings from backend
+            try {
+                const settings = await window.ipcRenderer.invoke('ghost:getSettings')
+                if (settings) {
+                    setLlmModel(settings.llmModel || 'gpt-oss:20b')
+                    setVlmModel(settings.vlmModel || 'devstral-small-2:24b')
+                    setVideoFrameCount(settings.videoFrameCount || 10)
+                    setImportanceRules(settings.importanceRules || '')
+                }
+            } catch (e) {
+                console.warn('Failed to load ghost settings:', e)
+            }
+        }
+        initSettings()
+    })
+
+    const toggleGhostFileDetection = () => {
+        const newValue = !ghostFileDetectionEnabled
+        setGhostFileDetectionEnabled(newValue)
+        localStorage.setItem('ghostFileDetectionEnabled', String(newValue))
+    }
+
+    // Listen for ghost scan progress updates
+    useEffect(() => {
+        const handleProgress = (_event: any, progress: any) => {
+            setGhostScanProgress(progress)
+            if (progress.status === 'completed' || progress.status === 'cancelled') {
+                setIsGhostScanning(false)
+            }
+        }
+
+        window.ipcRenderer.on('ghost:scanProgress', handleProgress)
+
+        return () => {
+            window.ipcRenderer.off('ghost:scanProgress', handleProgress)
+        }
+    }, [])
+
+    const handleStartGhostScan = async (dirPath: string) => {
+        if (!ollamaInstalled) {
+            alert('Ollama is not installed. Please install Ollama to use Ghost File Detection.')
+            return
+        }
+
+        setIsGhostScanning(true)
+        setGhostScanProgress({ current: 0, total: 0, currentFile: '', status: 'starting' })
+
+        try {
+            const result = await window.ipcRenderer.invoke('ghost:startScan', dirPath)
+            if (result.success && result.results) {
+                // Build importance map from results
+                const newMap = new Map<string, number>()
+                for (const analysis of result.results) {
+                    newMap.set(analysis.path, analysis.importance)
+                }
+                setImportanceMap(newMap)
+                setScanResults(result.results)
+                setShowResults(true)
+            }
+        } catch (error) {
+            console.error('Ghost scan failed:', error)
+        } finally {
+            setIsGhostScanning(false)
+        }
+    }
+
+    const handleCancelGhostScan = async () => {
+        console.log('[Frontend] Cancelling ghost scan...')
+        // Immediately update UI to show cancelling state
+        setGhostScanProgress(prev => ({ ...prev, status: 'cancelling' }))
+        await window.ipcRenderer.invoke('ghost:cancelScan')
+        // Keep modal open until backend confirms cancellation via progress event
+    }
 
     const loadData = async (pathToCheck: string) => {
         setLoading(true)
@@ -149,8 +261,17 @@ function App() {
     return (
         <div className="flex h-screen w-full flex-col bg-gray-950 text-slate-100 font-sans overflow-hidden selection:bg-purple-500/30">
             {/* Title Bar */}
-            <div className="drag-region h-10 w-full bg-gray-900/50 flex items-center justify-center border-b border-white/5 backdrop-blur-sm" style={{ WebkitAppRegion: 'drag' } as any}>
+            <div className="drag-region h-10 w-full bg-gray-900/50 flex items-center justify-between px-4 border-b border-white/5 backdrop-blur-sm" style={{ WebkitAppRegion: 'drag' } as any}>
+                <div className="w-8"></div> {/* Spacer for centering */}
                 <span className="text-xs font-bold text-slate-500 uppercase tracking-widest">SpaceScope</span>
+                <button
+                    onClick={() => setShowSettings(true)}
+                    className="p-1.5 hover:bg-white/10 rounded-lg text-slate-400 hover:text-white transition-colors no-drag"
+                    style={{ WebkitAppRegion: 'no-drag' } as any}
+                    title="Settings"
+                >
+                    <Settings className="w-4 h-4" />
+                </button>
             </div>
 
             <div className="flex-1 flex flex-col relative overflow-hidden">
@@ -214,6 +335,7 @@ function App() {
                                         data={currentRoot || data}
                                         width={undefined} // Let it be responsive/controlled by parent if needed, or default
                                         height={600}
+                                        importanceMap={importanceMap}
                                         onHover={setHoveredNode}
                                         onClick={handleNodeClick}
                                     />
@@ -296,6 +418,18 @@ function App() {
                                         <span className="text-slate-300">{formatDate(activeNode?.createdAt)}</span>
                                     </div>
                                 </div>
+
+                                {/* Ghost File Detection Button */}
+                                {ghostFileDetectionEnabled && activeNode?.type === 'directory' && (
+                                    <button
+                                        onClick={() => handleStartGhostScan(activeNode.path)}
+                                        disabled={isGhostScanning || !ollamaInstalled}
+                                        className="mt-4 w-full flex items-center justify-center gap-2 px-4 py-3 bg-purple-600/20 hover:bg-purple-600/30 border border-purple-500/30 rounded-xl text-purple-300 hover:text-purple-200 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                                    >
+                                        <Scan className="w-4 h-4" />
+                                        <span className="text-sm font-medium">Analyze Ghost Files</span>
+                                    </button>
+                                )}
                             </div>
 
                             {/* Preview Section */}
@@ -369,7 +503,333 @@ function App() {
                     </div>
                 )}
             </div>
-        </div>
+            {/* Settings Modal */}
+            {showSettings && (
+                <div className="absolute inset-0 z-[100] bg-black/60 backdrop-blur-sm flex items-center justify-center animate-in fade-in duration-200">
+                    <div className="w-full max-w-md bg-gray-900 border border-white/10 rounded-2xl shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200">
+                        <div className="flex items-center justify-between p-6 border-b border-white/5">
+                            <h2 className="text-xl font-light text-white flex items-center gap-2">
+                                <Settings className="w-5 h-5 text-purple-400" />
+                                Settings
+                            </h2>
+                            <button
+                                onClick={() => setShowSettings(false)}
+                                className="p-2 hover:bg-white/10 rounded-lg text-slate-400 hover:text-white transition-colors"
+                            >
+                                <X className="w-5 h-5" />
+                            </button>
+                        </div>
+
+                        <div className="p-6 space-y-6">
+                            <div className="flex items-start gap-4">
+                                <div className="p-3 bg-purple-500/10 rounded-xl text-purple-400">
+                                    <Ghost className="w-6 h-6" />
+                                </div>
+                                <div className="flex-1">
+                                    <div className="flex items-center justify-between mb-2">
+                                        <span className="font-medium text-slate-200">Auto-detect "Ghost" Files</span>
+                                        <button
+                                            onClick={toggleGhostFileDetection}
+                                            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-purple-500/50 ${ghostFileDetectionEnabled ? 'bg-purple-600' : 'bg-slate-700'}`}
+                                        >
+                                            <span
+                                                className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${ghostFileDetectionEnabled ? 'translate-x-6' : 'translate-x-1'}`}
+                                            />
+                                        </button>
+                                    </div>
+                                    <p className="text-sm text-slate-400 leading-relaxed">
+                                        Automatically identify and suggest removal for "ghost" files (unused dependencies, leftovers, etc.).
+                                    </p>
+
+                                    <div className="mt-3 flex items-center gap-2 text-xs">
+                                        <span className="text-slate-500">Detector Status:</span>
+                                        {ollamaInstalled === null ? (
+                                            <span className="text-slate-500 animate-pulse">Checking...</span>
+                                        ) : ollamaInstalled ? (
+                                            <span className="text-emerald-400 flex items-center gap-1">
+                                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                                                Active (Ollama found)
+                                            </span>
+                                        ) : (
+                                            <span className="text-amber-400 flex items-center gap-1">
+                                                <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
+                                                Unavailable (Ollama not found)
+                                            </span>
+                                        )}
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* Model Configuration (collapsed by default, shown when ghost detection enabled) */}
+                            {ghostFileDetectionEnabled && (
+                                <div className="space-y-4 pt-4 border-t border-white/5">
+                                    <div className="text-xs text-slate-500 uppercase tracking-widest font-semibold">AI Configuration</div>
+
+                                    <div className="grid grid-cols-2 gap-3">
+                                        <div>
+                                            <label className="block text-xs text-slate-400 mb-1">LLM Model</label>
+                                            <input
+                                                type="text"
+                                                value={llmModel}
+                                                onChange={(e) => setLlmModel(e.target.value)}
+                                                onBlur={() => window.ipcRenderer.invoke('ghost:saveSettings', { llmModel })}
+                                                className="w-full px-3 py-2 bg-black/30 border border-white/10 rounded-lg text-sm text-slate-200 focus:outline-none focus:border-purple-500/50"
+                                                placeholder="gpt-oss:20b"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="block text-xs text-slate-400 mb-1">VLM Model</label>
+                                            <input
+                                                type="text"
+                                                value={vlmModel}
+                                                onChange={(e) => setVlmModel(e.target.value)}
+                                                onBlur={() => window.ipcRenderer.invoke('ghost:saveSettings', { vlmModel })}
+                                                className="w-full px-3 py-2 bg-black/30 border border-white/10 rounded-lg text-sm text-slate-200 focus:outline-none focus:border-purple-500/50"
+                                                placeholder="devstral-small-2:24b"
+                                            />
+                                        </div>
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-xs text-slate-400 mb-1">Video Frame Count</label>
+                                        <input
+                                            type="number"
+                                            min="1"
+                                            max="30"
+                                            value={videoFrameCount}
+                                            onChange={(e) => setVideoFrameCount(parseInt(e.target.value) || 10)}
+                                            onBlur={() => window.ipcRenderer.invoke('ghost:saveSettings', { videoFrameCount })}
+                                            className="w-24 px-3 py-2 bg-black/30 border border-white/10 rounded-lg text-sm text-slate-200 focus:outline-none focus:border-purple-500/50"
+                                        />
+                                        <span className="ml-2 text-xs text-slate-500">frames to sample for video analysis</span>
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-xs text-slate-400 mb-1">Importance Scoring Rules</label>
+                                        <textarea
+                                            value={importanceRules}
+                                            onChange={(e) => setImportanceRules(e.target.value)}
+                                            onBlur={() => window.ipcRenderer.invoke('ghost:saveSettings', { importanceRules })}
+                                            rows={4}
+                                            className="w-full px-3 py-2 bg-black/30 border border-white/10 rounded-lg text-xs text-slate-300 font-mono focus:outline-none focus:border-purple-500/50 resize-none"
+                                            placeholder="Define rules for importance scoring..."
+                                        />
+                                    </div>
+
+                                    {/* Cache Management */}
+                                    <div className="pt-4 border-t border-white/5">
+                                        <div className="text-xs text-slate-500 uppercase tracking-widest font-semibold mb-2">Cache Management</div>
+                                        <button
+                                            onClick={async () => {
+                                                if (confirm('Clear all cached file analyses? This will force re-analysis of all files on next scan.')) {
+                                                    const result = await window.ipcRenderer.invoke('ghost:clearCache')
+                                                    alert(`Cleared ${result.count} cached analyses`)
+                                                }
+                                            }}
+                                            className="w-full px-4 py-2 bg-red-600/20 hover:bg-red-600/30 border border-red-500/30 rounded-lg text-red-300 hover:text-red-200 text-sm transition-all"
+                                        >
+                                            Clear All Cache
+                                        </button>
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+
+                        <div className="p-6 border-t border-white/5 bg-black/20 text-center">
+                            <span className="text-xs text-slate-600 font-mono">SpaceScope v0.1.0</span>
+                        </div>
+                    </div>
+                </div>
+            )
+            }
+
+            {/* Ghost Scanning Modal */}
+            {isGhostScanning && (
+                <div className="absolute inset-0 z-[200] bg-black/80 backdrop-blur-md flex items-center justify-center">
+                    <div className="w-full max-w-lg bg-gray-900 border border-white/10 rounded-2xl shadow-2xl overflow-hidden">
+                        <div className="p-8 text-center">
+                            <div className="mb-6">
+                                <Ghost className="w-16 h-16 mx-auto text-purple-400 animate-pulse" />
+                            </div>
+                            <h2 className="text-2xl font-light text-white mb-2">Analyzing Files...</h2>
+                            <p className="text-slate-400 text-sm mb-6">
+                                {ghostScanProgress.status === 'starting'
+                                    ? 'Preparing scan...'
+                                    : ghostScanProgress.status === 'cancelling'
+                                        ? 'Cancelling scan...'
+                                        : `Analyzing: ${ghostScanProgress.currentFile || 'Processing...'}`
+                                }
+                            </p>
+
+                            {/* Progress Bar */}
+                            <div className="mb-4">
+                                <div className="h-2 bg-gray-800 rounded-full overflow-hidden">
+                                    <div
+                                        className="h-full bg-gradient-to-r from-purple-600 to-purple-400 transition-all duration-300"
+                                        style={{
+                                            width: ghostScanProgress.total > 0
+                                                ? `${Math.round((ghostScanProgress.current / ghostScanProgress.total) * 100)}%`
+                                                : '0%'
+                                        }}
+                                    />
+                                </div>
+                                <div className="flex justify-between mt-2 text-xs text-slate-500">
+                                    <span>{ghostScanProgress.current} / {ghostScanProgress.total} files</span>
+                                    <span>
+                                        {ghostScanProgress.total > 0
+                                            ? `${Math.round((ghostScanProgress.current / ghostScanProgress.total) * 100)}%`
+                                            : '0%'
+                                        }
+                                    </span>
+                                </div>
+                            </div>
+
+                            {/* Cancel Button */}
+                            <button
+                                onClick={handleCancelGhostScan}
+                                disabled={ghostScanProgress.status === 'cancelling'}
+                                className={`flex items-center justify-center gap-2 mx-auto px-6 py-3 border border-red-500/30 rounded-xl text-sm font-medium transition-all ${ghostScanProgress.status === 'cancelling'
+                                    ? 'bg-gray-700/50 text-gray-400 cursor-not-allowed'
+                                    : 'bg-red-600/20 hover:bg-red-600/30 text-red-300 hover:text-red-200'
+                                    }`}
+                            >
+                                <Square className="w-4 h-4" />
+                                <span>{ghostScanProgress.status === 'cancelling' ? 'Cancelling...' : 'Cancel Scan'}</span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Scan Results Modal */}
+            {showResults && scanResults.length > 0 && (
+                <div className="absolute inset-0 z-[200] bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
+                    <div className="w-full max-w-5xl h-[85vh] bg-gray-900 border border-white/10 rounded-2xl shadow-2xl overflow-hidden flex flex-col">
+                        <div className="flex items-center justify-between p-6 border-b border-white/5">
+                            <div>
+                                <h2 className="text-xl font-light text-white flex items-center gap-2">
+                                    <Ghost className="w-5 h-5 text-purple-400" />
+                                    Scan Results
+                                </h2>
+                                <p className="text-xs text-slate-500 mt-1">{scanResults.length} files analyzed</p>
+                            </div>
+                            <button
+                                onClick={() => setShowResults(false)}
+                                className="p-2 hover:bg-white/10 rounded-lg text-slate-400 hover:text-white transition-colors"
+                            >
+                                <X className="w-5 h-5" />
+                            </button>
+                        </div>
+
+                        {/* Table Header */}
+                        <div className="px-6 py-3 border-b border-white/5 bg-black/20 grid grid-cols-12 gap-4 text-xs font-semibold text-slate-400 uppercase tracking-wider">
+                            <button
+                                onClick={() => {
+                                    if (sortField === 'name') setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc')
+                                    else { setSortField('name'); setSortOrder('asc') }
+                                }}
+                                className="col-span-4 text-left hover:text-white transition-colors flex items-center gap-1"
+                            >
+                                File Name {sortField === 'name' && (sortOrder === 'asc' ? '↑' : '↓')}
+                            </button>
+                            <button
+                                onClick={() => {
+                                    if (sortField === 'importance') setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc')
+                                    else { setSortField('importance'); setSortOrder('asc') }
+                                }}
+                                className="col-span-2 text-left hover:text-white transition-colors flex items-center gap-1"
+                            >
+                                Importance {sortField === 'importance' && (sortOrder === 'asc' ? '↑' : '↓')}
+                            </button>
+                            <button
+                                onClick={() => {
+                                    if (sortField === 'size') setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc')
+                                    else { setSortField('size'); setSortOrder('desc') }
+                                }}
+                                className="col-span-2 text-left hover:text-white transition-colors flex items-center gap-1"
+                            >
+                                Size {sortField === 'size' && (sortOrder === 'asc' ? '↑' : '↓')}
+                            </button>
+                            <button
+                                onClick={() => {
+                                    if (sortField === 'modifiedAt') setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc')
+                                    else { setSortField('modifiedAt'); setSortOrder('desc') }
+                                }}
+                                className="col-span-2 text-left hover:text-white transition-colors flex items-center gap-1"
+                            >
+                                Modified {sortField === 'modifiedAt' && (sortOrder === 'asc' ? '↑' : '↓')}
+                            </button>
+                            <div className="col-span-2 text-left">Summary</div>
+                        </div>
+
+                        {/* Table Body */}
+                        <div className="flex-1 overflow-y-auto">
+                            {[...scanResults]
+                                .sort((a, b) => {
+                                    let comparison = 0
+                                    switch (sortField) {
+                                        case 'name':
+                                            comparison = a.name.localeCompare(b.name)
+                                            break
+                                        case 'importance':
+                                            comparison = a.importance - b.importance
+                                            break
+                                        case 'size':
+                                            comparison = a.size - b.size
+                                            break
+                                        case 'modifiedAt':
+                                            comparison = a.modifiedAt - b.modifiedAt
+                                            break
+                                    }
+                                    return sortOrder === 'asc' ? comparison : -comparison
+                                })
+                                .map((file, idx) => (
+                                    <div
+                                        key={file.id || idx}
+                                        className="px-6 py-3 border-b border-white/5 hover:bg-white/5 transition-colors grid grid-cols-12 gap-4 items-center"
+                                    >
+                                        <div className="col-span-4 text-sm text-slate-200 truncate font-mono" title={file.name}>
+                                            {file.name}
+                                        </div>
+                                        <div className="col-span-2">
+                                            <div className="flex items-center gap-2">
+                                                <div
+                                                    className="h-1.5 flex-1 bg-gray-800 rounded-full overflow-hidden"
+                                                    title={`${file.importance}%`}
+                                                >
+                                                    <div
+                                                        className={`h-full rounded-full ${file.importance < 30 ? 'bg-red-500' :
+                                                            file.importance < 60 ? 'bg-amber-500' :
+                                                                'bg-emerald-500'
+                                                            }`}
+                                                        style={{ width: `${file.importance}%` }}
+                                                    />
+                                                </div>
+                                                <span className="text-xs text-slate-400 font-mono w-8">{file.importance}</span>
+                                            </div>
+                                        </div>
+                                        <div className="col-span-2 text-sm text-slate-400 font-mono">
+                                            {formatBytes(file.size)}
+                                        </div>
+                                        <div className="col-span-2 text-xs text-slate-500">
+                                            {new Date(file.modifiedAt).toLocaleDateString()}
+                                        </div>
+                                        <div className="col-span-2 relative group">
+                                            <div className="text-xs text-slate-500 truncate cursor-help">
+                                                {file.summary?.slice(0, 30) || '-'}...
+                                            </div>
+                                            {/* Hover tooltip - positioned to the left to avoid clipping */}
+                                            <div className="absolute z-[9999] invisible group-hover:visible opacity-0 group-hover:opacity-100 transition-opacity duration-150 top-0 right-full mr-2 w-72 p-3 bg-gray-900 border border-white/20 rounded-lg shadow-2xl text-xs text-slate-200 whitespace-pre-wrap max-h-64 overflow-y-auto pointer-events-none">
+                                                {file.summary || 'No summary'}
+                                            </div>
+                                        </div>
+                                    </div>
+                                ))}
+                        </div>
+                    </div>
+                </div>
+            )}
+        </div >
     )
 }
 

@@ -13,6 +13,7 @@ interface SunburstChartProps {
     data: DataNode
     width?: number
     height?: number
+    importanceMap?: Map<string, number>
     onHover?: (node: DataNode | null) => void
     onClick?: (node: DataNode) => void
 }
@@ -21,6 +22,7 @@ export const SunburstChart: React.FC<SunburstChartProps> = ({
     data,
     width = 600,
     height = 600,
+    importanceMap,
     onHover,
     onClick
 }) => {
@@ -96,15 +98,33 @@ export const SunburstChart: React.FC<SunburstChartProps> = ({
                 }
                 return currentNode ? color(currentNode.data.name) : '#ccc';
             })
-            .attr("fill-opacity", 0.6)
+            .attr("fill-opacity", (d: any) => {
+                // Use importance-based opacity if available
+                if (importanceMap && d.data.path) {
+                    const importance = importanceMap.get(d.data.path)
+                    if (importance !== undefined) {
+                        // Map 0-100 to 0.15-0.9 (lower importance = more faded)
+                        return 0.15 + (importance / 100) * 0.75
+                    }
+                }
+                return 0.6 // Default opacity
+            })
             .attr("d", arc)
             .style("cursor", "pointer")
             .on("mouseenter", (event: any, d: any) => {
                 d3.select(event.currentTarget).attr("fill-opacity", 1)
                 if (onHover) onHover(d.data)
             })
-            .on("mouseleave", (event: any, _d: any) => {
-                d3.select(event.currentTarget).attr("fill-opacity", 0.6)
+            .on("mouseleave", (event: any, d: any) => {
+                // Restore importance-based opacity or default
+                let opacity = 0.6
+                if (importanceMap && d.data.path) {
+                    const importance = importanceMap.get(d.data.path)
+                    if (importance !== undefined) {
+                        opacity = 0.15 + (importance / 100) * 0.75
+                    }
+                }
+                d3.select(event.currentTarget).attr("fill-opacity", opacity)
                 if (onHover) onHover(null)
             })
             .on("click", (_event: any, d: any) => {
@@ -113,7 +133,7 @@ export const SunburstChart: React.FC<SunburstChartProps> = ({
             .append("title")
             .text((d: any) => `${d.ancestors().map((n: any) => n.data.name).reverse().join("/")}\n${d.value}`)
 
-    }, [data, width, height])
+    }, [data, width, height, importanceMap])
 
     return (
         <svg
