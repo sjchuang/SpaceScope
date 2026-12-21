@@ -1,10 +1,55 @@
-import { app, BrowserWindow, ipcMain } from 'electron'
+import { app, BrowserWindow, ipcMain, shell } from 'electron'
 import { exec } from 'child_process'
 import path from 'path'
 import fs from 'fs/promises'
 import { scanDirectory, FileNode, DirectoryNode } from './scanner'
 import { initDatabase, getFileAnalysisByModifiedAt, upsertFileAnalysis, getSettings, saveSettings, getAllAnalysesForDirectory, type GhostSettings, type FileAnalysis } from './database'
 import { analyzeTextFile, analyzeImage, analyzeVideo, scoreImportance, getFileCategory } from './ai-service'
+// Bundled by esbuild, so the version is correct even when run as `electron dist-electron/main.js`
+import { version as APP_VERSION } from '../package.json'
+
+const GITHUB_REPO = 'sjchuang/SpaceScope'
+const RELEASES_PAGE = `https://github.com/${GITHUB_REPO}/releases/latest`
+let latestReleaseUrl = RELEASES_PAGE
+
+export interface UpdateInfo {
+    currentVersion: string
+    latestVersion: string | null
+    hasUpdate: boolean
+    error?: string
+}
+
+// Compare dotted numeric versions ("v0.2.0" vs "0.1.0"); pre-release suffixes are ignored
+function isNewerVersion(latest: string, current: string): boolean {
+    const parse = (v: string) => v.replace(/^v/i, '').split('-')[0].split('.').map(n => parseInt(n, 10) || 0)
+    const a = parse(latest), b = parse(current)
+    for (let i = 0; i < Math.max(a.length, b.length); i++) {
+        const diff = (a[i] || 0) - (b[i] || 0)
+        if (diff !== 0) return diff > 0
+    }
+    return false
+}
+
+async function checkForUpdate(): Promise<UpdateInfo> {
+    const info: UpdateInfo = { currentVersion: APP_VERSION, latestVersion: null, hasUpdate: false }
+    try {
+        const response = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
+            headers: { 'Accept': 'application/vnd.github+json', 'User-Agent': 'SpaceScope' },
+            signal: AbortSignal.timeout(10000),
+        })
+        if (response.status === 404) return info // No release published yet
+        if (!response.ok) throw new Error(`GitHub API error: ${response.status}`)
+        const release = await response.json() as { tag_name?: string, html_url?: string }
+        if (!release.tag_name) return info
+        info.latestVersion = release.tag_name.replace(/^v/i, '')
+        info.hasUpdate = isNewerVersion(release.tag_name, APP_VERSION)
+        // Only ever open a page of our own repository
+        if (release.html_url?.startsWith(`https://github.com/${GITHUB_REPO}/`)) latestReleaseUrl = release.html_url
+    } catch (e) {
+        info.error = e instanceof Error ? e.message : String(e)
+    }
+    return info
+}
 
 // The built directory structure
 //
@@ -28,13 +73,24 @@ function createWindow() {
     win = new BrowserWindow({
         width: 1200,
         height: 800,
-        titleBarStyle: 'hiddenInset', // Mac style
+        // macOS: inset traffic lights. Windows: hide the native title bar but keep
+        // the minimize/maximize/close buttons as an overlay on our custom title bar.
+        ...(process.platform === 'darwin'
+            ? { titleBarStyle: 'hiddenInset' as const }
+            : process.platform === 'win32'
+                ? {
+                    titleBarStyle: 'hidden' as const,
+                    titleBarOverlay: { color: '#0a101d', symbolColor: '#94a3b8', height: 40 },
+                }
+                : {}),
+        icon: path.join(__dirname, '../assets/icon.png'),
         webPreferences: {
             preload: path.join(__dirname, 'preload.js'),
         },
         // visualEffectState: 'active',
         // vibrancy: 'under-window', // Glass effect on Mac
-        backgroundColor: '#00000000', // Transparent bg for glass effect
+        // Transparent bg for glass effect on Mac; opaque elsewhere to avoid a white flash on load
+        backgroundColor: process.platform === 'darwin' ? '#00000000' : '#030712',
     })
 
     // Test active push message to Renderer-process.
@@ -68,6 +124,9 @@ app.on('activate', () => {
 })
 
 app.whenReady().then(() => {
+    // Lets Windows group the taskbar button with the installed shortcut
+    if (process.platform === 'win32') app.setAppUserModelId('com.sjchuang.spacescope')
+
     ipcMain.handle('scan-directory', async (event, path) => {
         return await scanDirectory(path)
     })
@@ -116,6 +175,16 @@ app.whenReady().then(() => {
                 }
             })
         })
+    })
+
+    // Update check IPC Handlers
+
+    ipcMain.handle('app:checkUpdate', async () => {
+        return await checkForUpdate()
+    })
+
+    ipcMain.handle('app:openReleasePage', async () => {
+        await shell.openExternal(latestReleaseUrl)
     })
 
     // Ghost File Detection IPC Handlers

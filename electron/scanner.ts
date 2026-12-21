@@ -23,7 +23,8 @@ export interface DirectoryNode {
 export type ScanResult = DirectoryNode
 
 export async function scanDirectory(dirPath: string): Promise<DirectoryNode> {
-    const name = path.basename(dirPath)
+    // path.basename() is empty for a drive root such as "C:\" on Windows (or "/")
+    const name = path.basename(dirPath) || dirPath
     // Root node stats - we should probably get them too, but for now init with defaults or fetch
     let rootStats: any = {}
     try { rootStats = await fs.stat(dirPath) } catch (e) { }

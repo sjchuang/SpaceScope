@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import { SunburstChart } from './components/SunburstChart'
-import { ChevronRight, Folder, ArrowLeft, Trash2, ExternalLink, FileText, Film, Image as ImageIcon, Music, ChevronLeft, Settings, X, Ghost, Scan, Square } from 'lucide-react'
+import { ChevronRight, Folder, ArrowLeft, Trash2, ExternalLink, FileText, Film, Image as ImageIcon, Music, ChevronLeft, Settings, X, Ghost, Scan, Square, Download, RefreshCw } from 'lucide-react'
 
 // Helper to format bytes
 const formatBytes = (bytes: number, decimals = 2) => {
@@ -17,7 +17,43 @@ const formatDate = (ms: number) => {
     return new Date(ms).toLocaleString()
 }
 
+// Build a file:// URL that works for both POSIX paths (/Users/a/b.png) and
+// Windows paths (C:\Users\a\b.png, \\server\share\b.png).
+function toFileUrl(filePath: string): string {
+    const normalized = filePath.replace(/\\/g, '/')
+    const encoded = encodeURI(normalized).replace(/#/g, '%23').replace(/\?/g, '%3F')
+    if (encoded.startsWith('//')) return `file:${encoded}` // UNC path
+    return encoded.startsWith('/') ? `file://${encoded}` : `file:///${encoded}`
+}
+
+interface UpdateInfo {
+    currentVersion: string
+    latestVersion: string | null
+    hasUpdate: boolean
+    error?: string
+}
+
 function App() {
+    const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null)
+    const [checkingUpdate, setCheckingUpdate] = useState(false)
+
+    const checkForUpdate = async () => {
+        setCheckingUpdate(true)
+        try {
+            setUpdateInfo(await window.ipcRenderer.invoke('app:checkUpdate'))
+        } catch (e) {
+            console.error('Update check failed:', e)
+        } finally {
+            setCheckingUpdate(false)
+        }
+    }
+
+    const openReleasePage = () => window.ipcRenderer.invoke('app:openReleasePage')
+
+    useEffect(() => {
+        checkForUpdate()
+    }, [])
+
     const [data, setData] = useState<any>(null)
     const [loading, setLoading] = useState(false)
     const [rootPath, setRootPath] = useState<string>('')
@@ -261,17 +297,37 @@ function App() {
     return (
         <div className="flex h-screen w-full flex-col bg-gray-950 text-slate-100 font-sans overflow-hidden selection:bg-purple-500/30">
             {/* Title Bar */}
-            <div className="drag-region h-10 w-full bg-gray-900/50 flex items-center justify-between px-4 border-b border-white/5 backdrop-blur-sm" style={{ WebkitAppRegion: 'drag' } as any}>
+            <div className="drag-region h-10 w-full bg-gray-900/50 flex items-center justify-between px-4 border-b border-white/5 backdrop-blur-sm"
+                style={{
+                    WebkitAppRegion: 'drag',
+                    // On Windows the native window buttons overlay the right edge of the title bar;
+                    // reserve their width (zero on platforms without a title bar overlay).
+                    paddingRight: 'calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 1rem)',
+                } as any}
+            >
                 <div className="w-8"></div> {/* Spacer for centering */}
                 <span className="text-xs font-bold text-slate-500 uppercase tracking-widest">SpaceScope</span>
-                <button
-                    onClick={() => setShowSettings(true)}
-                    className="p-1.5 hover:bg-white/10 rounded-lg text-slate-400 hover:text-white transition-colors no-drag"
-                    style={{ WebkitAppRegion: 'no-drag' } as any}
-                    title="Settings"
-                >
-                    <Settings className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-2">
+                    {updateInfo?.hasUpdate && (
+                        <button
+                            onClick={openReleasePage}
+                            className="flex items-center gap-1.5 px-2.5 py-1 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 rounded-full text-emerald-300 hover:text-emerald-200 text-xs font-medium transition-colors no-drag"
+                            style={{ WebkitAppRegion: 'no-drag' } as any}
+                            title={`SpaceScope v${updateInfo.latestVersion} is available (you have v${updateInfo.currentVersion}). Click to download.`}
+                        >
+                            <Download className="w-3.5 h-3.5" />
+                            v{updateInfo.latestVersion} available
+                        </button>
+                    )}
+                    <button
+                        onClick={() => setShowSettings(true)}
+                        className="p-1.5 hover:bg-white/10 rounded-lg text-slate-400 hover:text-white transition-colors no-drag"
+                        style={{ WebkitAppRegion: 'no-drag' } as any}
+                        title="Settings"
+                    >
+                        <Settings className="w-4 h-4" />
+                    </button>
+                </div>
             </div>
 
             <div className="flex-1 flex flex-col relative overflow-hidden">
@@ -447,13 +503,13 @@ function App() {
                                     {/* Image Preview */}
                                     {/\.(jpg|jpeg|png|gif|webp)$/i.test(selectedNode.name) && (
                                         <div className="p-4 border-b border-white/5 bg-gray-900/40 flex justify-center">
-                                            <img src={`file://${selectedNode.path}`} alt="Preview" className="max-h-48 rounded shadow-lg object-contain" onError={(e) => e.currentTarget.style.display = 'none'} />
+                                            <img src={toFileUrl(selectedNode.path)} alt="Preview" className="max-h-48 rounded shadow-lg object-contain" onError={(e) => e.currentTarget.style.display = 'none'} />
                                         </div>
                                     )}
                                     {/* Video Preview */}
                                     {/\.(mp4|webm|ogg|mov)$/i.test(selectedNode.name) && (
                                         <div className="p-4 border-b border-white/5 bg-gray-900/40 flex justify-center">
-                                            <video controls src={`file://${selectedNode.path}`} className="max-h-48 rounded shadow-lg object-contain" />
+                                            <video controls src={toFileUrl(selectedNode.path)} className="max-h-48 rounded shadow-lg object-contain" />
                                         </div>
                                     )}
                                 </>
@@ -635,8 +691,35 @@ function App() {
                             )}
                         </div>
 
-                        <div className="p-6 border-t border-white/5 bg-black/20 text-center">
-                            <span className="text-xs text-slate-600 font-mono">SpaceScope v0.1.0</span>
+                        <div className="p-6 border-t border-white/5 bg-black/20 flex items-center justify-between gap-3">
+                            <span className="text-xs text-slate-500 font-mono">
+                                SpaceScope{updateInfo ? ` v${updateInfo.currentVersion}` : ''}
+                            </span>
+                            {updateInfo?.hasUpdate ? (
+                                <button
+                                    onClick={openReleasePage}
+                                    className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 rounded-lg text-emerald-300 hover:text-emerald-200 text-xs font-medium transition-colors"
+                                >
+                                    <Download className="w-3.5 h-3.5" />
+                                    Download v{updateInfo.latestVersion}
+                                </button>
+                            ) : (
+                                <button
+                                    onClick={checkForUpdate}
+                                    disabled={checkingUpdate}
+                                    className="flex items-center gap-1.5 px-3 py-1.5 hover:bg-white/10 border border-white/10 rounded-lg text-slate-400 hover:text-slate-200 text-xs transition-colors disabled:opacity-60"
+                                    title="Check for updates"
+                                >
+                                    <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                                    {checkingUpdate
+                                        ? 'Checking...'
+                                        : updateInfo?.error
+                                            ? 'Update check failed - retry'
+                                            : updateInfo
+                                                ? 'Up to date'
+                                                : 'Check for updates'}
+                                </button>
+                            )}
                         </div>
                     </div>
                 </div>
