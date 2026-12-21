@@ -8,5 +8,6 @@ html, body, #root {
   overflow: hidden; /* Prevent body scroll, handle in components */
   background: transparent; /* For glass effect */
   color: white; /* Default text color */
+  color-scheme: dark; /* Dark native scrollbars and form controls (visible on Windows/Linux) */
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
 }
