@@ -199,6 +199,16 @@ function App() {
         }
     }
 
+    // On startup, reopen the folder that was selected last time (if it still exists)
+    useEffect(() => {
+        window.ipcRenderer.invoke('app:getLastFolder').then((lastFolder: string | null) => {
+            if (lastFolder) {
+                setRootPath(lastFolder)
+                loadData(lastFolder)
+            }
+        })
+    }, [])
+
     const handleNodeClick = async (node: any) => {
         setSelectedNode(node)
         if (node.type === 'file') {

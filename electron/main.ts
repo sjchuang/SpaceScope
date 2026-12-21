@@ -3,7 +3,7 @@ import { exec } from 'child_process'
 import path from 'path'
 import fs from 'fs/promises'
 import { scanDirectory, FileNode, DirectoryNode } from './scanner'
-import { initDatabase, getFileAnalysisByModifiedAt, upsertFileAnalysis, getSettings, saveSettings, getAllAnalysesForDirectory, type GhostSettings, type FileAnalysis } from './database'
+import { initDatabase, getFileAnalysisByModifiedAt, upsertFileAnalysis, getSettings, saveSettings, getAllAnalysesForDirectory, getLastFolder, setLastFolder, type GhostSettings, type FileAnalysis } from './database'
 import { analyzeTextFile, analyzeImage, analyzeVideo, scoreImportance, getFileCategory } from './ai-service'
 // Bundled by esbuild, so the version is correct even when run as `electron dist-electron/main.js`
 import { version as APP_VERSION } from '../package.json'
@@ -136,7 +136,21 @@ app.whenReady().then(() => {
         const result = await dialog.showOpenDialog({
             properties: ['openDirectory']
         })
-        return result.canceled ? null : result.filePaths[0]
+        if (result.canceled || !result.filePaths[0]) return null
+        // Remember the folder so it can be reopened on the next launch
+        setLastFolder(result.filePaths[0])
+        return result.filePaths[0]
+    })
+
+    // Folder selected last time, or null if there is none or it no longer exists
+    ipcMain.handle('app:getLastFolder', async () => {
+        const lastFolder = getLastFolder()
+        if (!lastFolder) return null
+        try {
+            return (await fs.stat(lastFolder)).isDirectory() ? lastFolder : null
+        } catch {
+            return null
+        }
     })
 
     ipcMain.handle('shell:open', async (_, path) => {

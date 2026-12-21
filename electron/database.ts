@@ -170,6 +170,19 @@ export function saveSettings(settings: Partial<GhostSettings>): void {
     if (settings.importanceRules !== undefined) stmt.run('importanceRules', settings.importanceRules)
 }
 
+// Last opened folder (stored alongside the settings as a plain key/value row)
+
+export function getLastFolder(): string | null {
+    const db = getDatabase()
+    const row = db.prepare('SELECT value FROM ghost_settings WHERE key = ?').get('lastFolder') as { value: string } | undefined
+    return row?.value || null
+}
+
+export function setLastFolder(folderPath: string): void {
+    const db = getDatabase()
+    db.prepare('INSERT OR REPLACE INTO ghost_settings (key, value) VALUES (?, ?)').run('lastFolder', folderPath)
+}
+
 export function closeDatabase(): void {
     if (db) {
         db.close()
