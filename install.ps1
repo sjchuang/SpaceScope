@@ -40,7 +40,16 @@
         try {
             $zip = Join-Path $tmp $asset.name
             Write-Host "Downloading $($asset.name) ($([math]::Round($asset.size / 1MB)) MB)..."
-            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -UseBasicParsing
+            # curl.exe ships with Windows 10 1803+ and shows a progress bar; it also resumes
+            # after a dropped connection. Older systems fall back to Invoke-WebRequest (no progress).
+            $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+            if ($curl) {
+                & $curl.Source --fail --location --progress-bar --retry 5 --retry-delay 2 --continue-at - --output $zip $asset.browser_download_url
+                if ($LASTEXITCODE -ne 0) { throw "Download failed (curl exit code $LASTEXITCODE)." }
+            } else {
+                Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -UseBasicParsing
+            }
+            if ((Get-Item $zip).Length -ne $asset.size) { throw 'Downloaded file is incomplete. Please run the installer again.' }
 
             Write-Host "Installing to $installDir..."
             $staging = Join-Path $tmp 'app'
