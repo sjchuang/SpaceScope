@@ -2,61 +2,71 @@
 
 # SpaceScope
 
-**SpaceScope** is a beautiful, modern disk usage visualizer built with **Electron** and **React**. It transforms your file system into a vibrant, interactive sunburst chart, allowing you to intuitively explore and manage your storage space.
+**SpaceScope** shows what is filling your disk as an interactive sunburst chart, helps you clean it up safely, and can ask an AI model running on your own computer which files are safe to delete.
 
 ![SpaceScope Screenshot](assets/screenshot.png)
 
 ## ✨ Features
 
-### Core Visualization
-- **Interactive Sunburst Chart**: Powered by D3.js, navigate your folders as a galaxy of data
-- **Deep Zoom & Pan**: Seamlessly zoom into sub-directories and pan across your file system
-- **Rich File Previews**: Instantly preview text, images, and videos directly within the app
-- **Smart Navigation**: Breadcrumbs and parent-folder navigation make exploring intuitive
-- **File Details Panel**: View file metadata including creation date, modification date, and size
+### See where the space went
+- **Sunburst chart** of any folder or drive: every ring is one level deeper, every slice is sized by what it holds
+- **Fast scanning** with live progress and a cancel button (about 290,000 files in 17 seconds on an SSD)
+- **Hidden files are counted**, links are not followed, and folders that cannot be read are reported instead of silently ignored
+- **Contents list** sorted by size next to the chart, plus a **Largest files** tab for the whole folder
+- **Look inside** any folder with a double-click; breadcrumbs, the chart centre and Backspace take you back up
+- **Previews** for text and images, and details such as size, share of the folder and dates
 
-### File Management
-- **Open in Finder / Explorer**: Open files or folders in your OS file explorer with a single click
-- **Move to Trash**: Safely delete unwanted files with trash support
-- **Back Navigation**: Navigate to parent folders using the back button in the details panel
-- **Auto-refresh**: Panel automatically updates after file deletion
+### Tidy up safely
+- **Move to the Recycle Bin / Trash**, always after a confirmation and never permanently
+- Sizes update in place after deleting, without scanning again
+- **Open**, **Show in Explorer / Finder** and **Copy path** for every item
 
-### Cross-platform & Updates
-- **Runs on macOS, Windows and Linux**
-- **Update notifications**: When a newer release is published, a download button appears in the title bar. You can also check manually at the bottom of the Settings panel
+### Ask a local AI what can go
+SpaceScope can ask a language model running on your own computer through [Ollama](https://ollama.com) how important each item is. Nothing is uploaded.
 
-### 👻 Ghost File Detection (AI-Powered)
-SpaceScope includes an innovative AI-powered feature to help identify and manage "ghost files" – old, unused, or unimportant files taking up space:
+| Colour by importance | Cleanup suggestions |
+|---|---|
+| ![Chart coloured by importance](assets/screenshot-importance.png) | ![Cleanup suggestions](assets/screenshot-cleanup.png) |
 
-- **LLM-Powered Analysis**: Uses Ollama to analyze file contents with customizable LLM/VLM models
-- **Smart Importance Scoring**: Each file/folder receives an importance score (0-100)
-- **Content Understanding**: 
-  - Text files: Content summarization
-  - Images: Visual analysis using VLM
-  - Videos: Multi-frame analysis with configurable frame count
-  - Directories: Analysis based on name patterns and child contents
-- **Quick Assessment**: Pattern-based pre-filtering skips obvious system/cache files without LLM calls
-- **Cached Results**: Analysis results are cached in SQLite database for instant retrieval
-- **Real-time Progress**: Granular progress updates during scanning with cancel support
-- **Configurable Settings**:
-  - LLM Model selection (default: `gpt-oss:20b`)
-  - VLM Model selection (default: `devstral-small-2:24b`)
-  - Video frame count for analysis
-  - Custom importance scoring rules
+- Every item gets a **score from 0 (safe to delete) to 100 (keep)**, a category and a one-sentence reason
+- The model follows a dedicated judging guide ([SKILL.md](electron/skills/file-importance/SKILL.md)) and sees facts about each item: name, size, dates, a sample of text content and what a folder contains
+- **Cleanup suggestions** list everything from least to most important; tick what you agree with and delete it in one go
+- The chart can be **coloured by importance** instead of by folder
+- Models are chosen from **menus filled with what your Ollama has installed**
+- Optional: let a vision model look at images first (slower, more accurate)
+- Add **your own rules** in plain words, for example "Anything under Clients is important"
+- Results are remembered until the file changes
+
+### Everyday comfort
+- **English and Traditional Chinese (繁體中文)**, following the system language by default
+- Reopens the last folder on start and remembers recent folders
+- Drag a folder onto the window to scan it
+- A button appears in the title bar when a newer release is available
+- Runs on **Windows, macOS and Linux**
+
+### Keyboard shortcuts
+
+| Key | Action |
+|---|---|
+| `Ctrl/⌘ + O` | Choose a folder |
+| `F5` or `Ctrl/⌘ + R` | Scan again |
+| `Enter` | Look inside the selected folder |
+| `Backspace` | Go up one level |
+| `Delete` | Move the selected item to the Recycle Bin / Trash |
+| `Ctrl/⌘ + ,` | Settings |
+| `Esc` | Close a dialog or clear the selection |
 
 ## 🛠️ Tech Stack
 
 | Category | Technology |
 |----------|-----------|
-| **Framework** | Electron (cross-platform desktop) |
-| **Frontend** | React, TypeScript |
+| **Framework** | Electron (sandboxed renderer, isolated context) |
+| **Frontend** | React, TypeScript, Tailwind CSS |
 | **Build Tool** | Vite, esbuild |
-| **Visualization** | D3.js |
-| **Styling** | Tailwind CSS |
-| **Animation** | Framer Motion |
+| **Visualization** | Custom sunburst layout, drawn with D3 shapes |
 | **Database** | better-sqlite3 |
-| **AI Integration** | Ollama (local LLM/VLM) |
-| **Video Processing** | fluent-ffmpeg |
+| **AI Integration** | Ollama (local language and vision models) |
+| **Tests** | Vitest (unit), Playwright (end-to-end on the real app) |
 
 ## 📦 Installation
 
@@ -71,6 +81,8 @@ irm https://raw.githubusercontent.com/sjchuang/SpaceScope/main/install.ps1 | iex
 ```
 
 This downloads the prebuilt app into `%LOCALAPPDATA%\Programs\SpaceScope` and adds a **SpaceScope** shortcut to the Start Menu. No administrator rights, Node.js or build tools are needed.
+
+Prefer a regular installer? Download `SpaceScope-Setup-<version>.exe` from the [latest release](https://github.com/sjchuang/SpaceScope/releases/latest) and run it.
 
 > The app is not code-signed, so Windows SmartScreen may ask for confirmation the first time you start it.
 
@@ -110,8 +122,7 @@ curl -fsSL https://raw.githubusercontent.com/sjchuang/SpaceScope/main/install.sh
 
 ### Optional extras
 
-- [Ollama](https://ollama.ai) for Ghost File Detection
-- [ffmpeg](https://ffmpeg.org) on your `PATH` for video analysis
+- [Ollama](https://ollama.com) with at least one language model (for example `ollama pull gpt-oss:20b`) for the AI analysis
 
 ## 🚀 Building from Source
 
@@ -119,8 +130,7 @@ curl -fsSL https://raw.githubusercontent.com/sjchuang/SpaceScope/main/install.sh
 
 - Node.js (v18 or higher)
 - npm
-- [Ollama](https://ollama.ai) (optional, for Ghost File Detection)
-- ffmpeg (optional, for video analysis)
+- [Ollama](https://ollama.com) (optional, for the AI analysis)
 
 ### Setup
 
@@ -156,62 +166,54 @@ The output will be available in the `release` directory.
 
 > On Windows, packaging needs permission to create symbolic links: enable **Developer Mode** in Windows Settings, or run the command from an elevated terminal.
 
-### Publishing a Release
-
-Bump `version` in `package.json`, then push a matching tag. GitHub Actions builds the Windows package and publishes the release that the installers and the in-app update check use:
+### Tests
 
 ```bash
-git tag v0.1.0
-git push origin v0.1.0
+npm run typecheck   # TypeScript, renderer and main process
+npm test            # unit tests
+npm run test:e2e    # builds the app, then drives the real window through 26 user scenarios
+```
+
+The end-to-end tests use a temporary folder, a temporary profile and a stand-in for Ollama, so they never touch your files or need a model. Screenshots of every step are written to `test-results/`.
+
+### Publishing a Release
+
+Bump `version` in `package.json`, then push a matching tag. GitHub Actions runs the tests, builds the Windows packages and publishes the release that the installers and the in-app update check use:
+
+```bash
+git tag v0.2.0
+git push origin v0.2.0
 ```
 
 ## 🎮 How to Use
 
-### Basic Navigation
+1. **Choose a folder** on the welcome screen, drop one onto the window, or pick a recent one
+2. **Explore**: hover for details, click to select, double-click a folder to look inside, click the centre to go back up
+3. **Clean up**: select an item and press **Delete**; it goes to the Recycle Bin / Trash after you confirm
+4. **Ask the AI** (optional): start Ollama, press **Analyze with AI**, then review the cleanup suggestions. Models, image analysis and your own rules are in **Settings**
 
-1. **Select a Folder**: Click "Select Folder" on the welcome screen to choose a directory to analyze
-2. **Explore**:
-   - **Hover**: Hover over chart segments to see file/folder details
-   - **Click**: Click a segment to select it and view details in the right panel
-   - **Zoom/Pan**: Drag to pan, scroll to zoom in/out of the chart
-   - **Double Click**: Double click a directory to open it in your file explorer
-3. **Manage**:
-   - Use the **Open** button to view the file/folder in Finder / Explorer
-   - Use the **Trash** button to move unwanted files to trash
-   - Navigate back using the **←** button in the details panel
-
-### Ghost File Detection
-
-1. **Enable Ghost Mode**: Click the Ghost icon (👻) in the toolbar to toggle Ghost File Detection
-2. **Configure Settings**: Click the Settings gear icon to customize:
-   - LLM/VLM models
-   - Video analysis frame count
-   - Importance scoring rules
-3. **Start Scan**: Click the Scan button to analyze files in the current directory
-4. **Review Results**: Files are colored by importance score, with lower scores indicating potential candidates for cleanup
-5. **Clear Cache**: Use "Clear Directory Cache" if you want to re-analyze files
-
-> **Note**: Ghost File Detection requires [Ollama](https://ollama.ai) to be installed and running locally.
+> AI scores are advice from a language model, not a guarantee. Deleted items go to the Recycle Bin / Trash, so a mistake can be undone.
 
 ## 📁 Project Structure
 
 ```
 SpaceScope/
 ├── electron/
-│   ├── main.ts          # Electron main process
-│   ├── preload.ts       # Preload scripts for IPC
+│   ├── main.ts          # Main process: window, IPC, file operations
+│   ├── preload.ts       # The only bridge between the page and the main process
 │   ├── scanner.ts       # File system scanner
-│   ├── database.ts      # SQLite database for caching
-│   └── ai-service.ts    # Ollama LLM/VLM integration
+│   ├── database.ts      # SQLite: saved AI results, settings, app state
+│   ├── ai-service.ts    # Ollama integration and judging
+│   └── skills/          # The judging guide given to the language model
 ├── src/
-│   ├── App.tsx          # Main React application
-│   ├── components/      # React components
-│   └── style.css        # Global styles
-├── assets/              # Static assets and app icon
+│   ├── App.tsx          # Application shell
+│   ├── components/      # Chart, details panel, dialogs
+│   ├── lib/             # Formatting and tree helpers
+│   └── i18n.tsx         # English and Traditional Chinese strings
+├── tests/               # Unit and end-to-end tests
+├── assets/              # Icon and screenshots
 ├── install.sh           # One-line installer (macOS / Linux)
-├── install.ps1          # One-line installer (Windows)
-├── dist-electron/       # Built Electron files
-└── release/             # Packaged app (npm run dist)
+└── install.ps1          # One-line installer (Windows)
 ```
 
 ## 📄 License

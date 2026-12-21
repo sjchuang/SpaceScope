@@ -1,19 +1,24 @@
-import { exec } from 'child_process'
-import { promisify } from 'util'
 import fs from 'fs/promises'
 import path from 'path'
-import os from 'os'
-import ffmpeg from 'fluent-ffmpeg'
 // Bundled as text by esbuild (--loader:.md=text)
 import fileImportanceSkill from './skills/file-importance/SKILL.md'
 
 // The skill body (without its YAML front matter) is the system prompt for importance judgments
 const FILE_IMPORTANCE_SKILL = fileImportanceSkill.replace(/^---[\s\S]*?---\s*/, '').trim()
 
-const execAsync = promisify(exec)
+/**
+ * Ollama API endpoint. Honours OLLAMA_HOST like Ollama's own tools do; the default uses the
+ * IPv4 address because "localhost" may resolve to IPv6, where Ollama does not listen.
+ */
+function ollamaApiUrl(): string {
+    const host = (process.env.OLLAMA_HOST || '').trim()
+    if (!host) return 'http://127.0.0.1:11434/api'
+    const withScheme = /^https?:\/\//i.test(host) ? host : `http://${host}`
+    const url = withScheme.replace(/\/+$/, '').replace('://0.0.0.0', '://127.0.0.1')
+    return `${/:\d+$/.test(url) ? url : `${url}:11434`}/api`
+}
 
-// Ollama API endpoint (force IPv4 to avoid connection issues)
-const OLLAMA_API = 'http://127.0.0.1:11434/api'
+const OLLAMA_API = ollamaApiUrl()
 
 export interface OllamaResponse {
     model: string
@@ -86,223 +91,15 @@ export async function callOllamaVLM(imagePath: string, prompt: string, model: st
 }
 
 /**
- * Analyze a text file and return summary
+ * One-sentence description of an image, made by the vision model
  */
-export async function analyzeTextFile(content: string, model: string): Promise<string> {
-    const prompt = `Analyze the following file content and provide a brief summary (2-3 sentences) describing what this file contains and its purpose:
-
----
-${content.slice(0, 4000)}
----
-
-Summary:`
-
-    return await callOllamaLLM(prompt, model)
-}
-
-/**
- * Analyze a directory based on its name and child file names
- */
-export async function analyzeDirectory(dirName: string, childNames: string[], model: string): Promise<string> {
-    const childList = childNames.slice(0, 50).join(', ')
-    const prompt = `Analyze this directory based on its name and contents:
-
-Directory Name: ${dirName}
-Contains: ${childList}${childNames.length > 50 ? ` ... and ${childNames.length - 50} more items` : ''}
-
-Provide a brief summary (2-3 sentences) describing what this folder likely contains and its purpose.
-
-Summary:`
-
-    return await callOllamaLLM(prompt, model)
-}
-
-/**
- * Score directory importance based on name and child file names
- */
-export async function scoreDirectoryImportance(
-    dirName: string,
-    childNames: string[],
-    rules: string,
-    model: string
-): Promise<number> {
-    const childList = childNames.slice(0, 50).join(', ')
-    const prompt = `Based on the following directory information and scoring rules, assign an importance score from 0 to 100.
-
-Directory Name: ${dirName}
-Contains: ${childList}${childNames.length > 50 ? ` ... and ${childNames.length - 50} more items` : ''}
-
-Scoring Rules:
-${rules}
-
-Respond with ONLY a number between 0 and 100, nothing else.`
-
-    try {
-        const response = await callOllamaLLM(prompt, model)
-        const score = parseInt(response.trim(), 10)
-
-        if (isNaN(score) || score < 0 || score > 100) {
-            console.warn(`[AI Service] Invalid directory importance score: ${response}, defaulting to 50`)
-            return 50
-        }
-
-        return score
-    } catch (error) {
-        console.error('[AI Service] Directory importance scoring failed:', error)
-        return 50
-    }
-}
-
-/**
- * Analyze an image file and return summary
- */
-export async function analyzeImage(imagePath: string, model: string): Promise<string> {
-    const prompt = `Describe this image in 2-3 sentences. What does it show? Is it a screenshot, photo, diagram, or something else?`
-    return await callOllamaVLM(imagePath, prompt, model)
-}
-
-/**
- * Extract frames from a video file
- */
-export async function extractVideoFrames(videoPath: string, frameCount: number): Promise<string[]> {
-    const tempDir = path.join(os.tmpdir(), `spacescope-frames-${Date.now()}`)
-    await fs.mkdir(tempDir, { recursive: true })
-
-    return new Promise((resolve, reject) => {
-        // Get video duration first
-        ffmpeg.ffprobe(videoPath, (err, metadata) => {
-            if (err) {
-                reject(err)
-                return
-            }
-
-            const duration = metadata.format.duration || 10
-            const interval = duration / (frameCount + 1)
-
-            const framePaths: string[] = []
-            let completed = 0
-
-            for (let i = 1; i <= frameCount; i++) {
-                const timestamp = interval * i
-                const outputPath = path.join(tempDir, `frame-${i}.jpg`)
-                framePaths.push(outputPath)
-
-                ffmpeg(videoPath)
-                    .seekInput(timestamp)
-                    .outputOptions(['-vframes 1', '-q:v 2'])
-                    .output(outputPath)
-                    .on('end', () => {
-                        completed++
-                        if (completed === frameCount) {
-                            resolve(framePaths)
-                        }
-                    })
-                    .on('error', (err) => {
-                        console.error(`[AI Service] Frame extraction error at ${timestamp}s:`, err)
-                        completed++
-                        if (completed === frameCount) {
-                            resolve(framePaths.filter(p => {
-                                try {
-                                    fs.access(p)
-                                    return true
-                                } catch {
-                                    return false
-                                }
-                            }))
-                        }
-                    })
-                    .run()
-            }
-        })
-    })
-}
-
-/**
- * Analyze a video file using multiple frame samples
- */
-export async function analyzeVideo(videoPath: string, model: string, frameCount: number): Promise<string> {
-    try {
-        const framePaths = await extractVideoFrames(videoPath, frameCount)
-
-        if (framePaths.length === 0) {
-            return 'Unable to extract frames from video for analysis.'
-        }
-
-        // Analyze each frame
-        const frameDescriptions: string[] = []
-        for (const framePath of framePaths) {
-            try {
-                const description = await callOllamaVLM(
-                    framePath,
-                    'Briefly describe what you see in this video frame (1 sentence).',
-                    model
-                )
-                frameDescriptions.push(description)
-            } catch (error) {
-                console.warn(`[AI Service] Failed to analyze frame ${framePath}:`, error)
-            }
-        }
-
-        // Clean up temp files
-        for (const framePath of framePaths) {
-            try {
-                await fs.unlink(framePath)
-            } catch { }
-        }
-
-        // Summarize all frame descriptions
-        if (frameDescriptions.length === 0) {
-            return 'Video frames could not be analyzed.'
-        }
-
-        const combinedPrompt = `Based on these descriptions of different frames from a video, provide a 2-3 sentence summary of what the video contains:
-
-${frameDescriptions.map((d, i) => `Frame ${i + 1}: ${d}`).join('\n')}
-
-Video summary:`
-
-        return await callOllamaLLM(combinedPrompt, model.replace('devstral', 'gpt-oss').replace(':24b', ':20b')) // Use LLM for final summary
-    } catch (error) {
-        console.error('[AI Service] Video analysis failed:', error)
-        return 'Failed to analyze video content.'
-    }
-}
-
-/**
- * Score file importance based on summary and rules
- */
-export async function scoreImportance(
-    fileName: string,
-    fileType: string,
-    summary: string,
-    rules: string,
-    model: string
-): Promise<number> {
-    const prompt = `Based on the following file information and scoring rules, assign an importance score from 0 to 100.
-
-File Name: ${fileName}
-File Type: ${fileType}
-Summary: ${summary}
-
-Scoring Rules:
-${rules}
-
-Respond with ONLY a number between 0 and 100, nothing else.`
-
-    try {
-        const response = await callOllamaLLM(prompt, model)
-        const score = parseInt(response.trim(), 10)
-
-        if (isNaN(score) || score < 0 || score > 100) {
-            console.warn(`[AI Service] Invalid importance score: ${response}, defaulting to 50`)
-            return 50
-        }
-
-        return score
-    } catch (error) {
-        console.error('[AI Service] Importance scoring failed:', error)
-        return 50 // Default to medium importance on error
-    }
+export async function describeImage(imagePath: string, model: string): Promise<string> {
+    const description = await callOllamaVLM(
+        imagePath,
+        'Describe this image in one sentence. Say whether it is a photo, a screenshot, a diagram, a scan of a document, or something else.',
+        model
+    )
+    return description.trim().slice(0, 400)
 }
 
 /**
@@ -327,7 +124,12 @@ export function getFileCategory(extension: string): 'text' | 'image' | 'video' |
  * Quick importance assessment based on file/dir name patterns (no LLM call)
  * Returns { skip: true, score, summary } if we can skip LLM, otherwise { skip: false }
  */
-export function quickAssess(name: string, isDirectory: boolean): { skip: boolean; score?: number; summary?: string } {
+export function quickAssess(
+    name: string,
+    isDirectory: boolean,
+    language: 'English' | 'Traditional Chinese' = 'English'
+): { skip: boolean; score?: number; summary?: string; category?: string } {
+    const zh = language === 'Traditional Chinese'
     const lowerName = name.toLowerCase()
 
     // Directories that are always regenerable. Ambiguous names (tmp, build, dist, logs, env, ...)
@@ -373,20 +175,29 @@ export function quickAssess(name: string, isDirectory: boolean): { skip: boolean
 
     if (isDirectory) {
         if (lowValueDirs.includes(lowerName)) {
-            return { skip: true, score: 5, summary: `System/cache directory: ${name}. Typically safe to delete or regenerate.` }
+            return {
+                skip: true, score: 5, category: lowerName === 'node_modules' || lowerName.includes('venv') ? 'dependency' : 'cache',
+                summary: zh ? `可自動重新產生的資料夾（${name}），刪除後工具會自動重建。` : `Regenerable folder (${name}); tools recreate it automatically when needed.`,
+            }
         }
     } else {
         // Check low value patterns
         for (const pattern of lowValuePatterns) {
             if (pattern.test(name)) {
-                return { skip: true, score: 10, summary: `Generated/cache file: ${name}. Can be regenerated.` }
+                return {
+                    skip: true, score: 10, category: /\.log$/i.test(name) ? 'log' : 'build-output',
+                    summary: zh ? `自動產生的檔案（${name}），可以重新產生。` : `Generated file (${name}); it can be regenerated.`,
+                }
             }
         }
 
         // Check high value patterns
         for (const pattern of highValuePatterns) {
             if (pattern.test(name)) {
-                return { skip: true, score: 85, summary: `Important project file: ${name}. Likely contains critical configuration or documentation.` }
+                return {
+                    skip: true, score: 85, category: /^(readme|license|changelog|contributing)/i.test(name) ? 'document' : 'source-code',
+                    summary: zh ? `專案的重要檔案（${name}），通常是關鍵設定、文件或程式進入點。` : `Key project file (${name}); usually essential configuration, documentation or an entry point.`,
+                }
             }
         }
     }
@@ -408,6 +219,8 @@ export interface ItemFacts {
     category?: string
     /** Text files: the beginning of the file */
     contentExcerpt?: string
+    /** Images: what the vision model saw */
+    imageDescription?: string
     /** Directories: immediate children */
     children?: { name: string, type: 'file' | 'directory', size: number }[]
 }
@@ -453,6 +266,8 @@ function buildFactSheet(facts: ItemFacts): string {
             .map(c => `- ${c.name}${c.type === 'directory' ? '/' : ''} (${formatSize(c.size)})`)
         lines.push(`Contains ${children.length} item${children.length === 1 ? '' : 's'}${children.length > listed.length ? `, largest ${listed.length} shown` : ''}:`)
         lines.push('<listing>', ...(listed.length ? listed : ['(empty)']), '</listing>')
+    } else if (facts.imageDescription) {
+        lines.push('What the image shows (described by a vision model):', '<content>', facts.imageDescription, '</content>')
     } else if (facts.contentExcerpt !== undefined) {
         const excerpt = facts.contentExcerpt.slice(0, MAX_EXCERPT_CHARS)
         lines.push('Beginning of the file:', '<content>', excerpt.trim() ? excerpt : '(empty)', '</content>')
@@ -492,8 +307,16 @@ export function parseJudgment(response: string): Judgment {
  * Judge one file or folder with the file-importance skill: summary, category and score in a single LLM call.
  * Throws if the model cannot be reached or gives no usable answer.
  */
-export async function judgeItem(facts: ItemFacts, userRules: string, model: string): Promise<Judgment> {
+export async function judgeItem(
+    facts: ItemFacts,
+    userRules: string,
+    model: string,
+    summaryLanguage = 'English'
+): Promise<Judgment> {
     let system = FILE_IMPORTANCE_SKILL
+    if (summaryLanguage !== 'English') {
+        system += `\n\n## Language\n\nWrite the \`summary\` in ${summaryLanguage}. Keep \`category\` exactly as listed above, in English.`
+    }
     if (userRules.trim()) {
         system += `\n\n## The owner's own rules\n\nThe owner of these files added the rules below. Where they conflict with the guidance above, follow the owner's rules.\n\n${userRules.trim()}`
     }

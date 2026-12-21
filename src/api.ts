@@ -1,0 +1,48 @@
+import type {
+    AppInfo, Preferences, UpdateInfo, ScanResponse, ScanProgress, PreviewResult, TrashResult,
+    OllamaStatus, GhostSettings, Analysis, GhostScanResponse, GhostProgress,
+} from './types'
+
+declare global {
+    interface Window {
+        spacescope: {
+            invoke: (channel: string, ...args: unknown[]) => Promise<any>
+            on: (channel: string, listener: (payload: any) => void) => () => void
+        }
+    }
+}
+
+const invoke = (channel: string, ...args: unknown[]) => window.spacescope.invoke(channel, ...args)
+
+/** Everything the interface can ask the main process to do */
+export const api = {
+    getInfo: (): Promise<AppInfo> => invoke('app:getInfo'),
+    setPreferences: (changes: Partial<Preferences>): Promise<Preferences> => invoke('app:setPreferences', changes),
+    checkUpdate: (): Promise<UpdateInfo> => invoke('app:checkUpdate'),
+    openReleasePage: (): Promise<void> => invoke('app:openReleasePage'),
+    copyText: (text: string): Promise<void> => invoke('app:copyText', text),
+
+    pickFolder: (): Promise<string | null> => invoke('folder:pick'),
+    resolveFolder: (path: string): Promise<string | null> => invoke('folder:resolve', path),
+    recentFolders: (): Promise<string[]> => invoke('folder:recent'),
+    forgetRecent: (path: string): Promise<string[]> => invoke('folder:forgetRecent', path),
+    closeFolder: (): Promise<void> => invoke('folder:close'),
+
+    startScan: (path: string): Promise<ScanResponse> => invoke('scan:start', path),
+    cancelScan: (): Promise<void> => invoke('scan:cancel'),
+    onScanProgress: (listener: (progress: ScanProgress) => void) => window.spacescope.on('scan:progress', listener),
+
+    open: (path: string): Promise<{ ok: boolean, message: string }> => invoke('fs:open', path),
+    reveal: (path: string): Promise<void> => invoke('fs:reveal', path),
+    preview: (path: string): Promise<PreviewResult> => invoke('fs:preview', path),
+    trash: (paths: string[]): Promise<TrashResult> => invoke('fs:trash', paths),
+
+    ollamaStatus: (): Promise<OllamaStatus> => invoke('ollama:getStatus'),
+    getGhostSettings: (): Promise<GhostSettings> => invoke('ghost:getSettings'),
+    saveGhostSettings: (settings: Partial<GhostSettings>): Promise<GhostSettings> => invoke('ghost:saveSettings', settings),
+    getAnalyses: (dirPath: string): Promise<Analysis[]> => invoke('ghost:getAnalyses', dirPath),
+    startGhostScan: (dirPath: string, language: string): Promise<GhostScanResponse> => invoke('ghost:startScan', dirPath, language),
+    cancelGhostScan: (): Promise<void> => invoke('ghost:cancelScan'),
+    clearGhostCache: (): Promise<{ count: number }> => invoke('ghost:clearCache'),
+    onGhostProgress: (listener: (progress: GhostProgress) => void) => window.spacescope.on('ghost:progress', listener),
+}

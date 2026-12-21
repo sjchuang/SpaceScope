@@ -1,21 +1,28 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 
-// --------- Expose some API to the Renderer process ---------
-contextBridge.exposeInMainWorld('ipcRenderer', {
-    on(...args: Parameters<typeof ipcRenderer.on>) {
-        const [channel, listener] = args
-        return ipcRenderer.on(channel, (event, ...args) => listener(event, ...args))
+// The renderer can only reach these channels. Everything else is refused here,
+// before it gets anywhere near the main process.
+const INVOKE_CHANNELS = new Set([
+    'app:getInfo', 'app:setPreferences', 'app:checkUpdate', 'app:openReleasePage', 'app:copyText',
+    'folder:pick', 'folder:resolve', 'folder:recent', 'folder:forgetRecent', 'folder:close',
+    'scan:start', 'scan:cancel',
+    'fs:open', 'fs:reveal', 'fs:preview', 'fs:trash',
+    'ollama:getStatus',
+    'ghost:getSettings', 'ghost:saveSettings', 'ghost:getAnalyses', 'ghost:startScan', 'ghost:cancelScan', 'ghost:clearCache',
+])
+
+const EVENT_CHANNELS = new Set(['scan:progress', 'ghost:progress'])
+
+contextBridge.exposeInMainWorld('spacescope', {
+    invoke(channel: string, ...args: unknown[]) {
+        if (!INVOKE_CHANNELS.has(channel)) return Promise.reject(new Error(`Unknown channel: ${channel}`))
+        return ipcRenderer.invoke(channel, ...args)
     },
-    off(...args: Parameters<typeof ipcRenderer.off>) {
-        const [channel, ...omit] = args
-        return ipcRenderer.off(channel, ...omit)
-    },
-    send(...args: Parameters<typeof ipcRenderer.send>) {
-        const [channel, ...omit] = args
-        return ipcRenderer.send(channel, ...omit)
-    },
-    invoke(...args: Parameters<typeof ipcRenderer.invoke>) {
-        const [channel, ...omit] = args
-        return ipcRenderer.invoke(channel, ...omit)
+    /** Subscribe to an event from the main process. Returns a function that unsubscribes. */
+    on(channel: string, listener: (payload: unknown) => void) {
+        if (!EVENT_CHANNELS.has(channel)) throw new Error(`Unknown channel: ${channel}`)
+        const wrapped = (_event: IpcRendererEvent, payload: unknown) => listener(payload)
+        ipcRenderer.on(channel, wrapped)
+        return () => { ipcRenderer.removeListener(channel, wrapped) }
     },
 })

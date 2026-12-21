@@ -1,990 +1,568 @@
-import { useState, useEffect } from 'react'
-import { SunburstChart } from './components/SunburstChart'
-import { ChevronRight, Folder, ArrowLeft, Trash2, ExternalLink, FileText, Film, Image as ImageIcon, Music, ChevronLeft, Settings, X, Ghost, Scan, Square, Download, RefreshCw } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Settings, Download, RefreshCw, FolderOpen, Home, ChevronRight, Palette, Trash2, AlertTriangle } from 'lucide-react'
+import type { Analysis, AppInfo, GhostProgress, Language, OllamaStatus, Preferences, ScanProgress, ScanStats, TreeNode, UpdateInfo } from './types'
+import { api } from './api'
+import { I18nProvider, resolveLanguage, useT, useLocale } from './i18n'
+import { buildParentMap, findByPath, isInside, pathTo, removeNodes, type ParentMap } from './lib/tree'
+import { formatBytes, formatDuration, formatNumber } from './lib/format'
+import { Sunburst } from './components/Sunburst'
+import { Welcome, ScanOverlay } from './components/Welcome'
+import { DetailsPanel } from './components/DetailsPanel'
+import { SettingsModal } from './components/SettingsModal'
+import { GhostProgressModal, GhostResultsModal } from './components/GhostModals'
+import { Modal, ToastProvider, useToast } from './components/ui'
+import iconUrl from '../assets/icon.svg'
 
-// Helper to format bytes
-const formatBytes = (bytes: number, decimals = 2) => {
-    if (!+bytes) return '0 Bytes'
-    const k = 1024
-    const dm = decimals < 0 ? 0 : decimals
-    const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB']
-    const i = Math.floor(Math.log(bytes) / Math.log(k))
-    return `${parseFloat((bytes / Math.pow(k, i)).toFixed(dm))} ${sizes[i]}`
-}
+interface Tree { root: TreeNode, parents: ParentMap, stats: ScanStats }
 
-const formatDate = (ms: number) => {
-    if (!ms) return '-'
-    return new Date(ms).toLocaleString()
-}
-
-// Build a file:// URL that works for both POSIX paths (/Users/a/b.png) and
-// Windows paths (C:\Users\a\b.png, \\server\share\b.png).
-function toFileUrl(filePath: string): string {
-    const normalized = filePath.replace(/\\/g, '/')
-    const encoded = encodeURI(normalized).replace(/#/g, '%23').replace(/\?/g, '%3F')
-    if (encoded.startsWith('//')) return `file:${encoded}` // UNC path
-    return encoded.startsWith('/') ? `file://${encoded}` : `file:///${encoded}`
-}
-
-interface OllamaStatus {
-    running: boolean
-    version: string | null
-    models: { name: string, size: number, vision: boolean }[]
-}
-
-interface UpdateInfo {
-    currentVersion: string
-    latestVersion: string | null
-    hasUpdate: boolean
-    error?: string
-}
-
-function App() {
-    const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null)
-    const [checkingUpdate, setCheckingUpdate] = useState(false)
-
-    const checkForUpdate = async () => {
-        setCheckingUpdate(true)
-        try {
-            setUpdateInfo(await window.ipcRenderer.invoke('app:checkUpdate'))
-        } catch (e) {
-            console.error('Update check failed:', e)
-        } finally {
-            setCheckingUpdate(false)
-        }
-    }
-
-    const openReleasePage = () => window.ipcRenderer.invoke('app:openReleasePage')
+export default function App() {
+    const [info, setInfo] = useState<AppInfo | null>(null)
+    const [preferences, setPreferences] = useState<Preferences>({ language: 'auto', ghostEnabled: null })
 
     useEffect(() => {
-        checkForUpdate()
-    }, [])
-
-    const [data, setData] = useState<any>(null)
-    const [loading, setLoading] = useState(false)
-    const [rootPath, setRootPath] = useState<string>('')
-
-    // Track current view in the hierarchy for breadcrumbs/chart
-    const [currentRoot, setCurrentRoot] = useState<any>(null)
-    // Selected node for details/preview
-    const [selectedNode, setSelectedNode] = useState<any>(null)
-    // Track hover for side panel details
-    const [hoveredNode, setHoveredNode] = useState<any>(null)
-    const [previewContent, setPreviewContent] = useState<string | null>(null)
-
-    // Settings
-    const [showSettings, setShowSettings] = useState(false)
-    const [ghostFileDetectionEnabled, setGhostFileDetectionEnabled] = useState(false)
-    const [ollamaInstalled, setOllamaInstalled] = useState<boolean | null>(null)
-
-    // Ghost Scanning State
-    const [isGhostScanning, setIsGhostScanning] = useState(false)
-    const [ghostScanProgress, setGhostScanProgress] = useState({ current: 0, total: 0, currentFile: '', status: '' })
-    const [importanceMap, setImportanceMap] = useState<Map<string, number>>(new Map())
-
-    // Ghost Settings (configurable)
-    const [llmModel, setLlmModel] = useState('gpt-oss:20b')
-    const [vlmModel, setVlmModel] = useState('devstral-small-2:24b')
-    const [ollamaStatus, setOllamaStatus] = useState<OllamaStatus | null>(null)
-    const [loadingModels, setLoadingModels] = useState(false)
-
-    // Installed models come from the local Ollama, so the menus follow whatever is installed there
-    const refreshOllamaModels = async () => {
-        setLoadingModels(true)
-        try {
-            setOllamaStatus(await window.ipcRenderer.invoke('ollama:getStatus'))
-        } catch (e) {
-            console.error('Failed to list Ollama models:', e)
-        } finally {
-            setLoadingModels(false)
-        }
-    }
-
-    useEffect(() => {
-        if (showSettings) refreshOllamaModels()
-    }, [showSettings])
-
-    const renderModelSelect = (value: string, visionOnly: boolean, onSelect: (model: string) => void) => {
-        const installed = ollamaStatus?.models || []
-        // Only narrow to vision models when Ollama tells us which ones they are
-        const candidates = visionOnly && installed.some(m => m.vision) ? installed.filter(m => m.vision) : installed
-        const isInstalled = candidates.some(m => m.name === value)
-        return (
-            <select
-                value={value}
-                onChange={(e) => onSelect(e.target.value)}
-                className="w-full px-3 py-2 bg-black/30 border border-white/10 rounded-lg text-sm text-slate-200 focus:outline-none focus:border-purple-500/50"
-            >
-                {!isInstalled && (
-                    <option value={value}>{value}{ollamaStatus?.running ? ' (not installed)' : ''}</option>
-                )}
-                {candidates.map(m => (
-                    <option key={m.name} value={m.name}>
-                        {m.name} ({(m.size / 1024 ** 3).toFixed(1)} GB)
-                    </option>
-                ))}
-            </select>
-        )
-    }
-    const [videoFrameCount, setVideoFrameCount] = useState(10)
-    const [importanceRules, setImportanceRules] = useState('')
-
-    // Scan results
-    const [scanResults, setScanResults] = useState<any[]>([])
-    const [showResults, setShowResults] = useState(false)
-    const [sortField, setSortField] = useState<'importance' | 'size' | 'name' | 'modifiedAt'>('importance')
-    const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
-
-    // Init settings
-    useState(() => {
-        const initSettings = async () => {
-            // Check Ollama status
-            const hasOllama = await window.ipcRenderer.invoke('check-ollama')
-            setOllamaInstalled(hasOllama)
-
-            // Load saved preference or default based on Ollama
-            const saved = localStorage.getItem('ghostFileDetectionEnabled')
-            if (saved !== null) {
-                setGhostFileDetectionEnabled(saved === 'true')
-            } else {
-                setGhostFileDetectionEnabled(hasOllama)
-                localStorage.setItem('ghostFileDetectionEnabled', String(hasOllama))
-            }
-
-            // Load ghost settings from backend
-            try {
-                const settings = await window.ipcRenderer.invoke('ghost:getSettings')
-                if (settings) {
-                    setLlmModel(settings.llmModel || 'gpt-oss:20b')
-                    setVlmModel(settings.vlmModel || 'devstral-small-2:24b')
-                    setVideoFrameCount(settings.videoFrameCount || 10)
-                    setImportanceRules(settings.importanceRules || '')
-                }
-            } catch (e) {
-                console.warn('Failed to load ghost settings:', e)
-            }
-        }
-        initSettings()
-    })
-
-    const toggleGhostFileDetection = () => {
-        const newValue = !ghostFileDetectionEnabled
-        setGhostFileDetectionEnabled(newValue)
-        localStorage.setItem('ghostFileDetectionEnabled', String(newValue))
-    }
-
-    // Listen for ghost scan progress updates
-    useEffect(() => {
-        const handleProgress = (_event: any, progress: any) => {
-            setGhostScanProgress(progress)
-            if (progress.status === 'completed' || progress.status === 'cancelled') {
-                setIsGhostScanning(false)
-            }
-        }
-
-        window.ipcRenderer.on('ghost:scanProgress', handleProgress)
-
-        return () => {
-            window.ipcRenderer.off('ghost:scanProgress', handleProgress)
-        }
-    }, [])
-
-    const handleStartGhostScan = async (dirPath: string) => {
-        if (!ollamaInstalled) {
-            alert('Ollama is not installed. Please install Ollama to use Ghost File Detection.')
-            return
-        }
-
-        setIsGhostScanning(true)
-        setGhostScanProgress({ current: 0, total: 0, currentFile: '', status: 'starting' })
-
-        try {
-            const result = await window.ipcRenderer.invoke('ghost:startScan', dirPath)
-            if (result.failed > 0) {
-                alert(`${result.failed} item(s) could not be analyzed and were left unscored.\n\n${result.error}\n\nCheck that Ollama is running and that the LLM model selected in Settings is installed.`)
-            }
-            if (result.success && result.results) {
-                // Build importance map from results
-                const newMap = new Map<string, number>()
-                for (const analysis of result.results) {
-                    newMap.set(analysis.path, analysis.importance)
-                }
-                setImportanceMap(newMap)
-                setScanResults(result.results)
-                setShowResults(true)
-            }
-        } catch (error) {
-            console.error('Ghost scan failed:', error)
-        } finally {
-            setIsGhostScanning(false)
-        }
-    }
-
-    const handleCancelGhostScan = async () => {
-        console.log('[Frontend] Cancelling ghost scan...')
-        // Immediately update UI to show cancelling state
-        setGhostScanProgress(prev => ({ ...prev, status: 'cancelling' }))
-        await window.ipcRenderer.invoke('ghost:cancelScan')
-        // Keep modal open until backend confirms cancellation via progress event
-    }
-
-    const loadData = async (pathToCheck: string) => {
-        setLoading(true)
-        try {
-            const result = await window.ipcRenderer.invoke('scan-directory', pathToCheck)
-            setData(result)
-            setCurrentRoot(result)
-        } catch (error) {
-            console.error(error)
-        } finally {
-            setLoading(false)
-        }
-    }
-
-    const handleSelectDrive = async () => {
-        const selectedPath = await window.ipcRenderer.invoke('dialog:openFile')
-        if (selectedPath) {
-            setRootPath(selectedPath)
-            loadData(selectedPath)
-        }
-    }
-
-    // On startup, reopen the folder that was selected last time (if it still exists)
-    useEffect(() => {
-        window.ipcRenderer.invoke('app:getLastFolder').then((lastFolder: string | null) => {
-            if (lastFolder) {
-                setRootPath(lastFolder)
-                loadData(lastFolder)
-            }
+        api.getInfo().then(result => {
+            setInfo(result)
+            setPreferences(result.preferences)
         })
     }, [])
 
-    const handleNodeClick = async (node: any) => {
-        setSelectedNode(node)
-        if (node.type === 'file') {
-            const isImage = /\.(jpg|jpeg|png|gif|webp)$/i.test(node.name)
-            const isVideo = /\.(mp4|webm|ogg|mov)$/i.test(node.name)
+    const language: Language = resolveLanguage(preferences.language, info?.locale || navigator.language)
 
-            if (isImage || isVideo) {
-                setPreviewContent(null)
-            } else {
-                const content = await window.ipcRenderer.invoke('fs:readPreview', node.path)
-                setPreviewContent(content)
-            }
-        } else {
-            setPreviewContent(null)
-        }
-    }
+    useEffect(() => { document.documentElement.lang = language }, [language])
 
-    const handleOpen = async (path: string) => {
-        await window.ipcRenderer.invoke('shell:open', path)
-    }
-
-    // Helper to find a node by path in the tree
-    const findNodeByPath = (node: any, path: string): any => {
-        if (node.path === path) return node
-        if (node.children) {
-            for (const child of node.children) {
-                const found = findNodeByPath(child, path)
-                if (found) return found
-            }
-        }
-        return null
-    }
-
-    const handleDelete = async (path: string) => {
-        console.log('Attempting to delete:', path)
-        if (confirm(`Are you sure you want to move "${path}" to trash?`)) {
-            try {
-                // Determine parent path to select after deletion
-                const isWin = path.includes('\\')
-                const sep = isWin ? '\\' : '/'
-                const parentPath = path.substring(0, path.lastIndexOf(sep))
-
-                await window.ipcRenderer.invoke('shell:trash', path)
-
-                if (rootPath) {
-                    // Small delay, then reload and select parent
-                    setTimeout(async () => {
-                        setLoading(true)
-                        try {
-                            const result = await window.ipcRenderer.invoke('scan-directory', rootPath)
-                            setData(result)
-                            setCurrentRoot(result)
-
-                            // Try to find parent node to select
-                            if (parentPath) {
-                                const parentNode = findNodeByPath(result, parentPath)
-                                setSelectedNode(parentNode || result)
-                            }
-                        } finally {
-                            setLoading(false)
-                        }
-                    }, 500)
-                }
-            } catch (e) {
-                alert(`Failed to delete: ${e}`)
-            }
-        }
-    }
-
-    const handleGoBack = () => {
-        if (selectedNode && selectedNode !== currentRoot) {
-            const isWin = selectedNode.path.includes('\\')
-            const sep = isWin ? '\\' : '/'
-            const parentPath = selectedNode.path.substring(0, selectedNode.path.lastIndexOf(sep))
-            if (data) {
-                const parent = findNodeByPath(data, parentPath)
-                if (parent) setSelectedNode(parent)
-                else setSelectedNode(null)
-            }
-        } else if (currentRoot && currentRoot !== data) {
-            setSelectedNode(null)
-        }
-    }
-
-    // Display: If something is selected, SHOW IT (Lock). Otherwise show hover, or root.
-    const activeNode = selectedNode || hoveredNode || currentRoot
-
-    // Determine file icon
-    const getFileIcon = (name: string) => {
-        if (/\.(mp4|mov|avi|mkv)$/i.test(name)) return <Film className="w-4 h-4 text-pink-400" />
-        if (/\.(mp3|wav|ogg)$/i.test(name)) return <Music className="w-4 h-4 text-pink-400" />
-        if (/\.(jpg|jpeg|png|gif|webp)$/i.test(name)) return <ImageIcon className="w-4 h-4 text-pink-400" />
-        return <FileText className="w-4 h-4 text-slate-400" />
-    }
+    const updatePreferences = useCallback(async (changes: Partial<Preferences>) => {
+        setPreferences(current => ({ ...current, ...changes }))
+        setPreferences(await api.setPreferences(changes))
+    }, [])
 
     return (
-        <div className="flex h-screen w-full flex-col bg-gray-950 text-slate-100 font-sans overflow-hidden selection:bg-purple-500/30">
-            {/* Title Bar */}
-            <div className="drag-region h-10 w-full bg-gray-900/50 flex items-center justify-between px-4 border-b border-white/5 backdrop-blur-sm"
-                style={{
-                    WebkitAppRegion: 'drag',
-                    // On Windows the native window buttons overlay the right edge of the title bar;
-                    // reserve their width (zero on platforms without a title bar overlay).
-                    paddingRight: 'calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 1rem)',
-                } as any}
-            >
-                <div className="w-8"></div> {/* Spacer for centering */}
-                <span className="text-xs font-bold text-slate-500 uppercase tracking-widest">SpaceScope</span>
-                <div className="flex items-center gap-2">
-                    {updateInfo?.hasUpdate && (
-                        <button
-                            onClick={openReleasePage}
-                            className="flex items-center gap-1.5 px-2.5 py-1 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 rounded-full text-emerald-300 hover:text-emerald-200 text-xs font-medium transition-colors no-drag"
-                            style={{ WebkitAppRegion: 'no-drag' } as any}
-                            title={`SpaceScope v${updateInfo.latestVersion} is available (you have v${updateInfo.currentVersion}). Click to download.`}
-                        >
-                            <Download className="w-3.5 h-3.5" />
-                            v{updateInfo.latestVersion} available
-                        </button>
-                    )}
-                    <button
-                        onClick={() => setShowSettings(true)}
-                        className="p-1.5 hover:bg-white/10 rounded-lg text-slate-400 hover:text-white transition-colors no-drag"
-                        style={{ WebkitAppRegion: 'no-drag' } as any}
-                        title="Settings"
-                    >
-                        <Settings className="w-4 h-4" />
-                    </button>
-                </div>
-            </div>
-
-            <div className="flex-1 flex flex-col relative overflow-hidden">
-                {loading && (
-                    <div className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-black/60 backdrop-blur-md">
-                        <div className="h-12 w-12 border-4 border-purple-500/30 border-t-purple-500 rounded-full animate-spin mb-4"></div>
-                        <div className="text-xl font-light text-purple-200 animate-pulse">Scanning Galaxy...</div>
-                        <div className="text-sm text-purple-400/60 mt-2 font-mono">{rootPath}</div>
-                    </div>
-                )}
-
-                {!data && !loading && (
-                    <div className="flex-1 flex flex-col items-center justify-center p-8 text-center animate-in fade-in zoom-in duration-500">
-                        <h1 className="text-7xl font-thin tracking-tighter bg-gradient-to-br from-white via-slate-200 to-slate-600 bg-clip-text text-transparent mb-6">
-                            SpaceScope
-                        </h1>
-                        <p className="text-slate-400 font-light text-xl max-w-md mb-12 leading-relaxed">
-                            Visualize your disk usage with clarity. <br />
-                            Select a folder to begin your journey.
-                        </p>
-                        <button
-                            onClick={handleSelectDrive}
-                            className="group relative px-8 py-4 bg-purple-600 hover:bg-purple-500 rounded-2xl transition-all duration-300 shadow-[0_0_40px_-10px_rgba(147,51,234,0.3)] hover:shadow-[0_0_60px_-10px_rgba(147,51,234,0.5)] active:scale-95"
-                        >
-                            <span className="text-white font-medium text-lg flex items-center gap-2">
-                                <Folder className="w-5 h-5" /> Select Folder
-                            </span>
-                        </button>
-                    </div>
-                )}
-
-                {data && (
-                    <div className="flex h-full animate-in fade-in duration-700">
-
-                        {/* Left: Chart Area */}
-                        <div className="flex-1 flex flex-col relative min-w-0" onClick={() => setSelectedNode(null)}>
-                            {/* Header / Breadcrumbs */}
-                            <div className="h-16 flex items-center px-6 border-b border-white/5 bg-gray-900/20 backdrop-blur-sm justify-between">
-                                <div className="flex items-center gap-2 text-sm text-slate-400 overflow-hidden whitespace-nowrap mask-linear-fade">
-                                    <button onClick={(e) => { e.stopPropagation(); setData(null); setCurrentRoot(null); }} className="hover:text-white transition-colors">
-                                        <ArrowLeft className="w-4 h-4" />
-                                    </button>
-                                    <span className="opacity-20">|</span>
-                                    <span className="font-mono text-purple-400">{rootPath}</span>
-                                    {currentRoot !== data && (
-                                        <>
-                                            <ChevronRight className="w-3 h-3 opacity-50" />
-                                            <span className="text-slate-200">.../{currentRoot?.name}</span>
-                                        </>
-                                    )}
-                                </div>
-                                <div className="text-xs font-mono text-slate-500">
-                                    {formatBytes(currentRoot?.size || 0)}
-                                </div>
-                            </div>
-
-                            {/* Main Visualization */}
-                            <div className="flex-1 flex items-center justify-center p-4 relative overflow-hidden">
-                                <div className="z-10 relative flex-1 w-full h-full" onClick={(e) => e.stopPropagation()}>
-                                    <SunburstChart
-                                        data={currentRoot || data}
-                                        width={undefined} // Let it be responsive/controlled by parent if needed, or default
-                                        height={600}
-                                        importanceMap={importanceMap}
-                                        onHover={setHoveredNode}
-                                        onClick={handleNodeClick}
-                                    />
-                                </div>
-
-                                {/* Active Item Info (Bottom Left) */}
-                                <div className="absolute bottom-6 left-6 z-20 pointer-events-none">
-                                    <div className="text-left bg-black/40 backdrop-blur-md p-4 rounded-xl border border-white/5 shadow-2xl">
-                                        <div className="text-3xl font-thin text-white tracking-tighter">
-                                            {formatBytes((hoveredNode || selectedNode || currentRoot)?.size || 0)}
-                                        </div>
-                                        <div className="text-xs font-medium text-purple-300 uppercase tracking-widest mt-1 truncate max-w-[200px]">
-                                            {(hoveredNode || selectedNode || currentRoot)?.name}
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-
-                        {/* Right: Details Panel */}
-                        <div className="w-96 border-l border-white/5 bg-gray-900/40 backdrop-blur-md flex flex-col shadow-2xl">
-                            <div className="p-6 border-b border-white/5 bg-gray-900/60">
-                                <div className="flex items-center justify-between mb-4">
-                                    <div className="flex items-center gap-2">
-                                        {(selectedNode && selectedNode !== data) && (
-                                            <button
-                                                onClick={handleGoBack}
-                                                className="p-1 hover:bg-white/10 rounded transition-colors text-slate-400 hover:text-white"
-                                                title="Go to Parent Folder"
-                                            >
-                                                <ChevronLeft className="w-5 h-5" />
-                                            </button>
-                                        )}
-                                        <h2 className="text-lg font-medium text-white truncate flex-1 max-w-[200px]" title={activeNode?.name}>
-                                            {activeNode?.name}
-                                        </h2>
-                                    </div>
-
-                                    {selectedNode && selectedNode === activeNode && (
-                                        <div className="flex gap-2">
-                                            <button
-                                                onClick={() => handleOpen(selectedNode.path)}
-                                                className="p-2 hover:bg-blue-500/20 text-blue-400 rounded-lg transition-colors"
-                                                title="Open"
-                                            >
-                                                <ExternalLink className="w-4 h-4" />
-                                            </button>
-                                            <button
-                                                onClick={() => handleDelete(selectedNode.path)}
-                                                className="p-2 hover:bg-red-500/20 text-red-400 rounded-lg transition-colors"
-                                                title="Delete"
-                                            >
-                                                <Trash2 className="w-4 h-4" />
-                                            </button>
-                                        </div>
-                                    )}
-                                </div>
-
-                                <p className="text-3xl font-light text-purple-400 mb-6 font-mono tracking-tight">
-                                    {formatBytes(activeNode?.size || 0)}
-                                </p>
-
-                                <div className="space-y-3 text-sm text-slate-400 bg-black/20 p-4 rounded-xl border border-white/5">
-                                    <div className="flex justify-between">
-                                        <span>Type</span>
-                                        <span className="text-slate-200 font-medium">{activeNode?.children ? 'Directory' : 'File'}</span>
-                                    </div>
-                                    <div className="flex flex-col gap-1">
-                                        <span>Path</span>
-                                        <span className="text-xs text-slate-500 font-mono break-all leading-relaxed select-text">
-                                            {activeNode?.path}
-                                        </span>
-                                    </div>
-                                    <div className="flex justify-between pt-2 border-t border-white/5">
-                                        <span>Modified</span>
-                                        <span className="text-slate-300">{formatDate(activeNode?.modifiedAt)}</span>
-                                    </div>
-                                    <div className="flex justify-between">
-                                        <span>Created</span>
-                                        <span className="text-slate-300">{formatDate(activeNode?.createdAt)}</span>
-                                    </div>
-                                </div>
-
-                                {/* Ghost File Detection Button */}
-                                {ghostFileDetectionEnabled && activeNode?.type === 'directory' && (
-                                    <button
-                                        onClick={() => handleStartGhostScan(activeNode.path)}
-                                        disabled={isGhostScanning || !ollamaInstalled}
-                                        className="mt-4 w-full flex items-center justify-center gap-2 px-4 py-3 bg-purple-600/20 hover:bg-purple-600/30 border border-purple-500/30 rounded-xl text-purple-300 hover:text-purple-200 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-                                    >
-                                        <Scan className="w-4 h-4" />
-                                        <span className="text-sm font-medium">Analyze Ghost Files</span>
-                                    </button>
-                                )}
-                            </div>
-
-                            {/* Preview Section */}
-                            {selectedNode && selectedNode.type === 'file' && (
-                                <>
-                                    {/* Text Preview */}
-                                    {previewContent && (
-                                        <div className="p-4 border-b border-white/5 bg-gray-900/40">
-                                            <div className="text-xs text-slate-500 uppercase tracking-widest font-semibold mb-2">Text Preview</div>
-                                            <pre className="text-xs text-slate-300 font-mono overflow-auto max-h-40 bg-black/30 p-2 rounded border border-white/5 whitespace-pre-wrap break-all">
-                                                {previewContent}
-                                            </pre>
-                                        </div>
-                                    )}
-                                    {/* Image Preview */}
-                                    {/\.(jpg|jpeg|png|gif|webp)$/i.test(selectedNode.name) && (
-                                        <div className="p-4 border-b border-white/5 bg-gray-900/40 flex justify-center">
-                                            <img src={toFileUrl(selectedNode.path)} alt="Preview" className="max-h-48 rounded shadow-lg object-contain" onError={(e) => e.currentTarget.style.display = 'none'} />
-                                        </div>
-                                    )}
-                                    {/* Video Preview */}
-                                    {/\.(mp4|webm|ogg|mov)$/i.test(selectedNode.name) && (
-                                        <div className="p-4 border-b border-white/5 bg-gray-900/40 flex justify-center">
-                                            <video controls src={toFileUrl(selectedNode.path)} className="max-h-48 rounded shadow-lg object-contain" />
-                                        </div>
-                                    )}
-                                </>
-                            )}
-
-                            <div className="flex-1 overflow-y-auto p-2 scrollbar-thin scrollbar-thumb-white/10 scrollbar-track-transparent">
-                                {activeNode?.children && (
-                                    <div className="grid gap-1">
-                                        {activeNode.children
-                                            .sort((a: any, b: any) => b.size - a.size)
-                                            .slice(0, 50)
-                                            .map((child: any) => (
-                                                <div
-                                                    key={child.path}
-                                                    onClick={() => handleNodeClick(child)}
-                                                    className={`group flex items-center gap-3 p-3 rounded-xl cursor-pointer transition-all duration-200 ${selectedNode === child
-                                                        ? 'bg-purple-600/20 border border-purple-500/30'
-                                                        : 'hover:bg-white/5 border border-transparent'
-                                                        }`}
-                                                >
-                                                    <div className="p-2 bg-black/20 rounded-lg text-slate-400 group-hover:text-purple-400 transition-colors">
-                                                        {child.type === 'directory' ? <Folder className="w-4 h-4" /> : getFileIcon(child.name)}
-                                                    </div>
-                                                    <div className="flex-1 min-w-0">
-                                                        <div className="text-sm font-medium text-slate-200 truncate group-hover:text-white transition-colors">{child.name}</div>
-                                                        <div className="flex items-center gap-2">
-                                                            <div className="h-1 flex-1 bg-gray-800 rounded-full overflow-hidden">
-                                                                <div
-                                                                    className="h-full bg-slate-600 group-hover:bg-purple-500 transition-colors"
-                                                                    style={{ width: `${Math.min((child.size / (activeNode.size || 1)) * 100, 100)}%` }}
-                                                                />
-                                                            </div>
-                                                            <div className="text-xs text-slate-500 font-mono whitespace-nowrap">{formatBytes(child.size)}</div>
-                                                        </div>
-                                                    </div>
-                                                </div>
-                                            ))}
-                                        {activeNode.children.length > 50 && (
-                                            <div className="text-center py-4 text-xs text-slate-500 italic">
-                                                And {activeNode.children.length - 50} more items...
-                                            </div>
-                                        )}
-                                    </div>
-                                )}
-                            </div>
-                        </div>
-                    </div>
-                )}
-            </div>
-            {/* Settings Modal */}
-            {showSettings && (
-                <div className="absolute inset-0 z-[100] bg-black/60 backdrop-blur-sm flex items-center justify-center animate-in fade-in duration-200">
-                    <div className="w-full max-w-md bg-gray-900 border border-white/10 rounded-2xl shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200">
-                        <div className="flex items-center justify-between p-6 border-b border-white/5">
-                            <h2 className="text-xl font-light text-white flex items-center gap-2">
-                                <Settings className="w-5 h-5 text-purple-400" />
-                                Settings
-                            </h2>
-                            <button
-                                onClick={() => setShowSettings(false)}
-                                className="p-2 hover:bg-white/10 rounded-lg text-slate-400 hover:text-white transition-colors"
-                            >
-                                <X className="w-5 h-5" />
-                            </button>
-                        </div>
-
-                        <div className="p-6 space-y-6">
-                            <div className="flex items-start gap-4">
-                                <div className="p-3 bg-purple-500/10 rounded-xl text-purple-400">
-                                    <Ghost className="w-6 h-6" />
-                                </div>
-                                <div className="flex-1">
-                                    <div className="flex items-center justify-between mb-2">
-                                        <span className="font-medium text-slate-200">Auto-detect "Ghost" Files</span>
-                                        <button
-                                            onClick={toggleGhostFileDetection}
-                                            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-purple-500/50 ${ghostFileDetectionEnabled ? 'bg-purple-600' : 'bg-slate-700'}`}
-                                        >
-                                            <span
-                                                className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${ghostFileDetectionEnabled ? 'translate-x-6' : 'translate-x-1'}`}
-                                            />
-                                        </button>
-                                    </div>
-                                    <p className="text-sm text-slate-400 leading-relaxed">
-                                        Automatically identify and suggest removal for "ghost" files (unused dependencies, leftovers, etc.).
-                                    </p>
-
-                                    <div className="mt-3 flex items-center gap-2 text-xs">
-                                        <span className="text-slate-500">Detector Status:</span>
-                                        {ollamaInstalled === null ? (
-                                            <span className="text-slate-500 animate-pulse">Checking...</span>
-                                        ) : ollamaInstalled ? (
-                                            <span className="text-emerald-400 flex items-center gap-1">
-                                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-                                                Active (Ollama found)
-                                            </span>
-                                        ) : (
-                                            <span className="text-amber-400 flex items-center gap-1">
-                                                <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
-                                                Unavailable (Ollama not found)
-                                            </span>
-                                        )}
-                                    </div>
-                                </div>
-                            </div>
-
-                            {/* Model Configuration (collapsed by default, shown when ghost detection enabled) */}
-                            {ghostFileDetectionEnabled && (
-                                <div className="space-y-4 pt-4 border-t border-white/5">
-                                    <div className="text-xs text-slate-500 uppercase tracking-widest font-semibold">AI Configuration</div>
-
-                                    <div className="grid grid-cols-2 gap-3">
-                                        <div>
-                                            <label className="block text-xs text-slate-400 mb-1">LLM Model</label>
-                                            {renderModelSelect(llmModel, false, (model) => {
-                                                setLlmModel(model)
-                                                window.ipcRenderer.invoke('ghost:saveSettings', { llmModel: model })
-                                            })}
-                                        </div>
-                                        <div>
-                                            <label className="block text-xs text-slate-400 mb-1">VLM Model</label>
-                                            {renderModelSelect(vlmModel, true, (model) => {
-                                                setVlmModel(model)
-                                                window.ipcRenderer.invoke('ghost:saveSettings', { vlmModel: model })
-                                            })}
-                                        </div>
-                                    </div>
-
-                                    <div className="flex items-center justify-between gap-3 text-xs">
-                                        <span className={ollamaStatus && !ollamaStatus.running ? 'text-amber-400' : 'text-slate-500'}>
-                                            {!ollamaStatus
-                                                ? 'Reading models from Ollama...'
-                                                : ollamaStatus.running
-                                                    ? `Ollama v${ollamaStatus.version} · ${ollamaStatus.models.length} model${ollamaStatus.models.length === 1 ? '' : 's'} installed`
-                                                    : 'Ollama is not running. Start it to list the installed models.'}
-                                        </span>
-                                        <button
-                                            onClick={refreshOllamaModels}
-                                            disabled={loadingModels}
-                                            className="flex items-center gap-1.5 px-2 py-1 hover:bg-white/10 border border-white/10 rounded-lg text-slate-400 hover:text-slate-200 transition-colors disabled:opacity-60"
-                                            title="Reload the model list from Ollama"
-                                        >
-                                            <RefreshCw className={`w-3 h-3 ${loadingModels ? 'animate-spin' : ''}`} />
-                                            Refresh
-                                        </button>
-                                    </div>
-
-                                    <div>
-                                        <label className="block text-xs text-slate-400 mb-1">Video Frame Count</label>
-                                        <input
-                                            type="number"
-                                            min="1"
-                                            max="30"
-                                            value={videoFrameCount}
-                                            onChange={(e) => setVideoFrameCount(parseInt(e.target.value) || 10)}
-                                            onBlur={() => window.ipcRenderer.invoke('ghost:saveSettings', { videoFrameCount })}
-                                            className="w-24 px-3 py-2 bg-black/30 border border-white/10 rounded-lg text-sm text-slate-200 focus:outline-none focus:border-purple-500/50"
-                                        />
-                                        <span className="ml-2 text-xs text-slate-500">frames to sample for video analysis</span>
-                                    </div>
-
-                                    <div>
-                                        <label className="block text-xs text-slate-400 mb-1">Importance Scoring Rules</label>
-                                        <textarea
-                                            value={importanceRules}
-                                            onChange={(e) => setImportanceRules(e.target.value)}
-                                            onBlur={() => window.ipcRenderer.invoke('ghost:saveSettings', { importanceRules })}
-                                            rows={4}
-                                            className="w-full px-3 py-2 bg-black/30 border border-white/10 rounded-lg text-xs text-slate-300 font-mono focus:outline-none focus:border-purple-500/50 resize-none"
-                                            placeholder="Define rules for importance scoring..."
-                                        />
-                                    </div>
-
-                                    {/* Cache Management */}
-                                    <div className="pt-4 border-t border-white/5">
-                                        <div className="text-xs text-slate-500 uppercase tracking-widest font-semibold mb-2">Cache Management</div>
-                                        <button
-                                            onClick={async () => {
-                                                if (confirm('Clear all cached file analyses? This will force re-analysis of all files on next scan.')) {
-                                                    const result = await window.ipcRenderer.invoke('ghost:clearCache')
-                                                    alert(`Cleared ${result.count} cached analyses`)
-                                                }
-                                            }}
-                                            className="w-full px-4 py-2 bg-red-600/20 hover:bg-red-600/30 border border-red-500/30 rounded-lg text-red-300 hover:text-red-200 text-sm transition-all"
-                                        >
-                                            Clear All Cache
-                                        </button>
-                                    </div>
-                                </div>
-                            )}
-                        </div>
-
-                        <div className="p-6 border-t border-white/5 bg-black/20 flex items-center justify-between gap-3">
-                            <span className="text-xs text-slate-500 font-mono">
-                                SpaceScope{updateInfo ? ` v${updateInfo.currentVersion}` : ''}
-                            </span>
-                            {updateInfo?.hasUpdate ? (
-                                <button
-                                    onClick={openReleasePage}
-                                    className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 rounded-lg text-emerald-300 hover:text-emerald-200 text-xs font-medium transition-colors"
-                                >
-                                    <Download className="w-3.5 h-3.5" />
-                                    Download v{updateInfo.latestVersion}
-                                </button>
-                            ) : (
-                                <button
-                                    onClick={checkForUpdate}
-                                    disabled={checkingUpdate}
-                                    className="flex items-center gap-1.5 px-3 py-1.5 hover:bg-white/10 border border-white/10 rounded-lg text-slate-400 hover:text-slate-200 text-xs transition-colors disabled:opacity-60"
-                                    title="Check for updates"
-                                >
-                                    <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
-                                    {checkingUpdate
-                                        ? 'Checking...'
-                                        : updateInfo?.error
-                                            ? 'Update check failed - retry'
-                                            : updateInfo
-                                                ? 'Up to date'
-                                                : 'Check for updates'}
-                                </button>
-                            )}
-                        </div>
-                    </div>
-                </div>
-            )
-            }
-
-            {/* Ghost Scanning Modal */}
-            {isGhostScanning && (
-                <div className="absolute inset-0 z-[200] bg-black/80 backdrop-blur-md flex items-center justify-center">
-                    <div className="w-full max-w-lg bg-gray-900 border border-white/10 rounded-2xl shadow-2xl overflow-hidden">
-                        <div className="p-8 text-center">
-                            <div className="mb-6">
-                                <Ghost className="w-16 h-16 mx-auto text-purple-400 animate-pulse" />
-                            </div>
-                            <h2 className="text-2xl font-light text-white mb-2">Analyzing Files...</h2>
-                            <p className="text-slate-400 text-sm mb-6">
-                                {ghostScanProgress.status === 'starting'
-                                    ? 'Preparing scan...'
-                                    : ghostScanProgress.status === 'cancelling'
-                                        ? 'Cancelling scan...'
-                                        : `Analyzing: ${ghostScanProgress.currentFile || 'Processing...'}`
-                                }
-                            </p>
-
-                            {/* Progress Bar */}
-                            <div className="mb-4">
-                                <div className="h-2 bg-gray-800 rounded-full overflow-hidden">
-                                    <div
-                                        className="h-full bg-gradient-to-r from-purple-600 to-purple-400 transition-all duration-300"
-                                        style={{
-                                            width: ghostScanProgress.total > 0
-                                                ? `${Math.round((ghostScanProgress.current / ghostScanProgress.total) * 100)}%`
-                                                : '0%'
-                                        }}
-                                    />
-                                </div>
-                                <div className="flex justify-between mt-2 text-xs text-slate-500">
-                                    <span>{ghostScanProgress.current} / {ghostScanProgress.total} files</span>
-                                    <span>
-                                        {ghostScanProgress.total > 0
-                                            ? `${Math.round((ghostScanProgress.current / ghostScanProgress.total) * 100)}%`
-                                            : '0%'
-                                        }
-                                    </span>
-                                </div>
-                            </div>
-
-                            {/* Cancel Button */}
-                            <button
-                                onClick={handleCancelGhostScan}
-                                disabled={ghostScanProgress.status === 'cancelling'}
-                                className={`flex items-center justify-center gap-2 mx-auto px-6 py-3 border border-red-500/30 rounded-xl text-sm font-medium transition-all ${ghostScanProgress.status === 'cancelling'
-                                    ? 'bg-gray-700/50 text-gray-400 cursor-not-allowed'
-                                    : 'bg-red-600/20 hover:bg-red-600/30 text-red-300 hover:text-red-200'
-                                    }`}
-                            >
-                                <Square className="w-4 h-4" />
-                                <span>{ghostScanProgress.status === 'cancelling' ? 'Cancelling...' : 'Cancel Scan'}</span>
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            )}
-
-            {/* Scan Results Modal */}
-            {showResults && scanResults.length > 0 && (
-                <div className="absolute inset-0 z-[200] bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
-                    <div className="w-full max-w-5xl h-[85vh] bg-gray-900 border border-white/10 rounded-2xl shadow-2xl overflow-hidden flex flex-col">
-                        <div className="flex items-center justify-between p-6 border-b border-white/5">
-                            <div>
-                                <h2 className="text-xl font-light text-white flex items-center gap-2">
-                                    <Ghost className="w-5 h-5 text-purple-400" />
-                                    Scan Results
-                                </h2>
-                                <p className="text-xs text-slate-500 mt-1">{scanResults.length} files analyzed</p>
-                            </div>
-                            <button
-                                onClick={() => setShowResults(false)}
-                                className="p-2 hover:bg-white/10 rounded-lg text-slate-400 hover:text-white transition-colors"
-                            >
-                                <X className="w-5 h-5" />
-                            </button>
-                        </div>
-
-                        {/* Table Header */}
-                        <div className="px-6 py-3 border-b border-white/5 bg-black/20 grid grid-cols-12 gap-4 text-xs font-semibold text-slate-400 uppercase tracking-wider">
-                            <button
-                                onClick={() => {
-                                    if (sortField === 'name') setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc')
-                                    else { setSortField('name'); setSortOrder('asc') }
-                                }}
-                                className="col-span-4 text-left hover:text-white transition-colors flex items-center gap-1"
-                            >
-                                File Name {sortField === 'name' && (sortOrder === 'asc' ? '↑' : '↓')}
-                            </button>
-                            <button
-                                onClick={() => {
-                                    if (sortField === 'importance') setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc')
-                                    else { setSortField('importance'); setSortOrder('asc') }
-                                }}
-                                className="col-span-2 text-left hover:text-white transition-colors flex items-center gap-1"
-                            >
-                                Importance {sortField === 'importance' && (sortOrder === 'asc' ? '↑' : '↓')}
-                            </button>
-                            <button
-                                onClick={() => {
-                                    if (sortField === 'size') setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc')
-                                    else { setSortField('size'); setSortOrder('desc') }
-                                }}
-                                className="col-span-2 text-left hover:text-white transition-colors flex items-center gap-1"
-                            >
-                                Size {sortField === 'size' && (sortOrder === 'asc' ? '↑' : '↓')}
-                            </button>
-                            <button
-                                onClick={() => {
-                                    if (sortField === 'modifiedAt') setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc')
-                                    else { setSortField('modifiedAt'); setSortOrder('desc') }
-                                }}
-                                className="col-span-2 text-left hover:text-white transition-colors flex items-center gap-1"
-                            >
-                                Modified {sortField === 'modifiedAt' && (sortOrder === 'asc' ? '↑' : '↓')}
-                            </button>
-                            <div className="col-span-2 text-left">Summary</div>
-                        </div>
-
-                        {/* Table Body */}
-                        <div className="flex-1 overflow-y-auto">
-                            {[...scanResults]
-                                .sort((a, b) => {
-                                    let comparison = 0
-                                    switch (sortField) {
-                                        case 'name':
-                                            comparison = a.name.localeCompare(b.name)
-                                            break
-                                        case 'importance':
-                                            comparison = a.importance - b.importance
-                                            break
-                                        case 'size':
-                                            comparison = a.size - b.size
-                                            break
-                                        case 'modifiedAt':
-                                            comparison = a.modifiedAt - b.modifiedAt
-                                            break
-                                    }
-                                    return sortOrder === 'asc' ? comparison : -comparison
-                                })
-                                .map((file, idx) => (
-                                    <div
-                                        key={file.id || idx}
-                                        className="px-6 py-3 border-b border-white/5 hover:bg-white/5 transition-colors grid grid-cols-12 gap-4 items-center"
-                                    >
-                                        <div className="col-span-4 text-sm text-slate-200 truncate font-mono" title={file.name}>
-                                            {file.name}
-                                        </div>
-                                        <div className="col-span-2">
-                                            <div className="flex items-center gap-2">
-                                                <div
-                                                    className="h-1.5 flex-1 bg-gray-800 rounded-full overflow-hidden"
-                                                    title={`${file.importance}%`}
-                                                >
-                                                    <div
-                                                        className={`h-full rounded-full ${file.importance < 30 ? 'bg-red-500' :
-                                                            file.importance < 60 ? 'bg-amber-500' :
-                                                                'bg-emerald-500'
-                                                            }`}
-                                                        style={{ width: `${file.importance}%` }}
-                                                    />
-                                                </div>
-                                                <span className="text-xs text-slate-400 font-mono w-8">{file.importance}</span>
-                                            </div>
-                                        </div>
-                                        <div className="col-span-2 text-sm text-slate-400 font-mono">
-                                            {formatBytes(file.size)}
-                                        </div>
-                                        <div className="col-span-2 text-xs text-slate-500">
-                                            {new Date(file.modifiedAt).toLocaleDateString()}
-                                        </div>
-                                        <div className="col-span-2 relative group">
-                                            <div className="text-xs text-slate-500 truncate cursor-help">
-                                                {file.summary?.slice(0, 30) || '-'}...
-                                            </div>
-                                            {/* Hover tooltip - positioned to the left to avoid clipping */}
-                                            <div className="absolute z-[9999] invisible group-hover:visible opacity-0 group-hover:opacity-100 transition-opacity duration-150 top-0 right-full mr-2 w-72 p-3 bg-gray-900 border border-white/20 rounded-lg shadow-2xl text-xs text-slate-200 whitespace-pre-wrap max-h-64 overflow-y-auto pointer-events-none">
-                                                {file.summary || 'No summary'}
-                                            </div>
-                                        </div>
-                                    </div>
-                                ))}
-                        </div>
-                    </div>
-                </div>
-            )}
-        </div >
+        <I18nProvider language={language}>
+            <ToastProvider>
+                {info && <Shell info={info} preferences={preferences} language={language} onPreferences={updatePreferences} />}
+            </ToastProvider>
+        </I18nProvider>
     )
 }
 
-export default App
+interface ShellProps {
+    info: AppInfo
+    preferences: Preferences
+    language: Language
+    onPreferences: (changes: Partial<Preferences>) => void
+}
+
+function Shell({ info, preferences, language, onPreferences }: ShellProps) {
+    const t = useT()
+    const locale = useLocale()
+    const toast = useToast()
+
+    const [view, setView] = useState<'welcome' | 'scanning' | 'explore'>('welcome')
+    const [scanPath, setScanPath] = useState('')
+    const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null)
+    const [tree, setTree] = useState<Tree | null>(null)
+    // The tree is edited in place after deletions; this counter tells React that it changed
+    const [treeVersion, setTreeVersion] = useState(0)
+    const [viewRoot, setViewRoot] = useState<TreeNode | null>(null)
+    const [selected, setSelected] = useState<TreeNode | null>(null)
+    const [hovered, setHovered] = useState<TreeNode | null>(null)
+    const [recent, setRecent] = useState(info.recentFolders)
+
+    const [analyses, setAnalyses] = useState<Map<string, Analysis>>(new Map())
+    const [colorByImportance, setColorByImportance] = useState(false)
+    const [ollama, setOllama] = useState<OllamaStatus | null>(null)
+    const [update, setUpdate] = useState<UpdateInfo | null>(null)
+    const [checkingUpdate, setCheckingUpdate] = useState(false)
+
+    const [showSettings, setShowSettings] = useState(false)
+    const [pendingTrash, setPendingTrash] = useState<TreeNode[] | null>(null)
+    const [trashing, setTrashing] = useState(false)
+    const [ghostRunning, setGhostRunning] = useState(false)
+    const [ghostCancelling, setGhostCancelling] = useState(false)
+    const [ghostProgress, setGhostProgress] = useState<GhostProgress | null>(null)
+    const [ghostResults, setGhostResults] = useState<{ folder: string, results: Analysis[] } | null>(null)
+
+    const scanToken = useRef(0)
+    const modalOpen = showSettings || !!pendingTrash || ghostRunning || !!ghostResults
+
+    // ----- Background information ---------------------------------------------------------
+
+    const refreshOllama = useCallback(async () => {
+        try { setOllama(await api.ollamaStatus()) } catch { /* shown as "checking" */ }
+    }, [])
+
+    const checkUpdate = useCallback(async () => {
+        setCheckingUpdate(true)
+        try { setUpdate(await api.checkUpdate()) } catch { /* offline: no badge */ } finally { setCheckingUpdate(false) }
+    }, [])
+
+    useEffect(() => {
+        refreshOllama()
+        checkUpdate()
+        const stopScan = api.onScanProgress(setScanProgress)
+        const stopGhost = api.onGhostProgress(setGhostProgress)
+        return () => { stopScan(); stopGhost() }
+    }, [])
+
+    // Until the user decides, AI analysis is offered exactly when Ollama is there to do it
+    const ghostEnabled = preferences.ghostEnabled ?? !!ollama?.installed
+
+    // ----- Scanning -----------------------------------------------------------------------
+
+    const openFolder = useCallback(async (folder: string, restoreView?: string) => {
+        const token = ++scanToken.current
+        const previous = view
+        setScanPath(folder)
+        setScanProgress(null)
+        setView('scanning')
+
+        let response
+        try {
+            response = await api.startScan(folder)
+        } catch (e) {
+            response = { ok: false as const, reason: 'error' as const, message: String(e) }
+        }
+        if (token !== scanToken.current) return // A newer scan has taken over
+
+        if (!response.ok) {
+            if (response.reason === 'not-found') {
+                toast('error', t('toast.folderMissing', { path: folder }))
+                setRecent(await api.forgetRecent(folder))
+            } else if (response.reason === 'error') {
+                toast('error', t('toast.scanFailed', { message: response.message || '' }))
+            }
+            setView(tree && previous !== 'welcome' ? 'explore' : 'welcome')
+            return
+        }
+
+        const parents = buildParentMap(response.root)
+        setTree({ root: response.root, parents, stats: response.stats })
+        setTreeVersion(v => v + 1)
+        const restored = restoreView ? findByPath(response.root, restoreView) : null
+        setViewRoot(restored?.type === 'directory' ? restored : response.root)
+        setSelected(null)
+        setHovered(null)
+        setView('explore')
+        api.recentFolders().then(setRecent).catch(() => { })
+
+        try {
+            const saved = await api.getAnalyses(response.root.path)
+            if (token === scanToken.current) setAnalyses(new Map(saved.map(a => [a.path, a])))
+        } catch {
+            setAnalyses(new Map())
+        }
+    }, [view, tree, t, toast])
+
+    // On startup, reopen the folder that was open last time
+    useEffect(() => {
+        if (info.lastFolder) openFolder(info.lastFolder)
+    }, [])
+
+    const pickFolder = useCallback(async () => {
+        const folder = await api.pickFolder()
+        if (folder) openFolder(folder)
+    }, [openFolder])
+
+    const cancelScan = useCallback(async () => {
+        scanToken.current++
+        await api.cancelScan()
+        setView(tree ? 'explore' : 'welcome')
+    }, [tree])
+
+    const rescan = useCallback(() => {
+        if (tree) openFolder(tree.root.path, viewRoot?.path)
+    }, [tree, viewRoot, openFolder])
+
+    const closeFolder = useCallback(() => {
+        api.closeFolder()
+        setTree(null)
+        setViewRoot(null)
+        setSelected(null)
+        setAnalyses(new Map())
+        setColorByImportance(false)
+        setView('welcome')
+        api.recentFolders().then(setRecent).catch(() => { })
+    }, [])
+
+    // ----- Navigation ---------------------------------------------------------------------
+
+    const zoomTo = useCallback((node: TreeNode) => {
+        if (node.type !== 'directory') return
+        setViewRoot(node)
+        setSelected(null)
+        setHovered(null)
+    }, [])
+
+    const goUp = useCallback(() => {
+        if (!tree || !viewRoot) return
+        const parent = tree.parents.get(viewRoot)
+        if (parent) { setViewRoot(parent); setSelected(viewRoot) }
+    }, [tree, viewRoot])
+
+    const select = useCallback((node: TreeNode | null) => setSelected(node), [])
+
+    // Hovering a row in the list lights up its arc in the chart, without re-rendering the chart
+    const hoverFromList = useCallback((node: TreeNode | null) => {
+        document.querySelectorAll('.sunburst-arc.is-hover').forEach(el => el.classList.remove('is-hover'))
+        if (node) document.querySelector(`.sunburst-arc[data-path="${CSS.escape(node.path)}"]`)?.classList.add('is-hover')
+    }, [])
+
+    // ----- Deleting -----------------------------------------------------------------------
+
+    const requestTrash = useCallback((nodes: TreeNode[]) => {
+        const real = nodes.filter(n => !n.aggregate && n !== tree?.root)
+        if (real.length) setPendingTrash(real)
+    }, [tree])
+
+    const confirmTrash = async () => {
+        if (!tree || !pendingTrash) return
+        setTrashing(true)
+        try {
+            const result = await api.trash(pendingTrash.map(n => n.path))
+            const removed = pendingTrash.filter(n => result.trashed.includes(n.path))
+
+            // Step out of anything that is about to disappear
+            let nextRoot = viewRoot
+            for (const node of removed) {
+                if (nextRoot && isInside(node, nextRoot, tree.parents)) nextRoot = tree.parents.get(node) || tree.root
+            }
+            const selectionGone = selected && removed.some(node => isInside(node, selected, tree.parents))
+
+            const freed = removeNodes(tree.root, tree.parents, result.trashed)
+            setViewRoot(nextRoot)
+            if (selectionGone) setSelected(null)
+            setHovered(null)
+            setTreeVersion(v => v + 1)
+            setAnalyses(current => {
+                const next = new Map(current)
+                for (const p of result.trashed) next.delete(p)
+                return next
+            })
+            setGhostResults(current => current && { ...current, results: current.results.filter(r => !result.trashed.includes(r.path)) })
+
+            if (result.trashed.length) toast('success', t('toast.trashed', { count: result.trashed.length, size: formatBytes(freed) }))
+            if (result.failed.length) {
+                toast('error', t('toast.trashFailed', { count: result.failed.length, message: result.failed[0].message }))
+            }
+        } catch (e) {
+            toast('error', t('toast.trashFailed', { count: pendingTrash.length, message: String(e) }))
+        } finally {
+            setTrashing(false)
+            setPendingTrash(null)
+        }
+    }
+
+    // ----- AI analysis --------------------------------------------------------------------
+
+    const analyze = useCallback(async (node: TreeNode) => {
+        setGhostProgress(null)
+        setGhostCancelling(false)
+        setGhostRunning(true)
+        try {
+            const response = await api.startGhostScan(node.path, language === 'zh-TW' ? 'Traditional Chinese' : 'English')
+            if (!response.ok) {
+                const message = response.reason === 'ollama-not-running' ? t('toast.ollamaNotRunning')
+                    : response.reason === 'model-missing' ? t('toast.modelMissing', { model: response.model || '' })
+                        : t('toast.analysisFailed', { message: response.message || '' })
+                toast('error', message)
+                refreshOllama()
+                return
+            }
+            setAnalyses(current => {
+                const next = new Map(current)
+                for (const a of response.results) next.set(a.path, a)
+                return next
+            })
+            if (response.failed > 0) toast('error', t('toast.someFailed', { count: response.failed, message: response.error }))
+            if (response.results.length > 0) {
+                setColorByImportance(true)
+                if (!response.cancelled) setGhostResults({ folder: node.name, results: response.results })
+            } else if (!response.cancelled && response.failed === 0) {
+                toast('info', t('toast.nothingToAnalyze'))
+            }
+        } catch (e) {
+            toast('error', t('toast.analysisFailed', { message: String(e) }))
+        } finally {
+            setGhostRunning(false)
+        }
+    }, [language, t, toast, refreshOllama])
+
+    const cancelGhost = async () => {
+        setGhostCancelling(true)
+        await api.cancelGhostScan()
+    }
+
+    const revealFromResults = (itemPath: string) => {
+        if (!tree) return
+        const node = findByPath(tree.root, itemPath)
+        if (!node) return
+        const parent = tree.parents.get(node)
+        if (parent) setViewRoot(parent)
+        setSelected(node)
+        setGhostResults(null)
+    }
+
+    // ----- Keyboard and drag & drop -------------------------------------------------------
+
+    useEffect(() => {
+        const onKey = (e: KeyboardEvent) => {
+            const mod = e.ctrlKey || e.metaKey
+            const key = e.key.toLowerCase()
+            // Never let the page reload itself: that would throw away the scan
+            if (e.key === 'F5' || (mod && key === 'r')) {
+                e.preventDefault()
+                if (!modalOpen && view === 'explore') rescan()
+                return
+            }
+            if (modalOpen || view === 'scanning') return
+            const target = e.target as HTMLElement
+            if (target.closest('input, textarea, select')) return
+
+            if (mod && key === 'o') { e.preventDefault(); pickFolder() }
+            else if (mod && e.key === ',') { e.preventDefault(); setShowSettings(true) }
+            else if (view !== 'explore') return
+            else if (e.key === 'Escape') setSelected(null)
+            else if (e.key === 'Backspace' || (e.altKey && e.key === 'ArrowUp')) { e.preventDefault(); goUp() }
+            else if (e.key === 'Enter' && selected?.type === 'directory' && !target.closest('button')) zoomTo(selected)
+            else if (e.key === 'Delete' && selected) requestTrash([selected])
+        }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+    }, [modalOpen, view, selected, rescan, pickFolder, goUp, zoomTo, requestTrash])
+
+    useEffect(() => {
+        const allow = (e: DragEvent) => e.preventDefault()
+        const drop = async (e: DragEvent) => {
+            e.preventDefault()
+            if (modalOpen || view === 'scanning') return
+            const file = e.dataTransfer?.files?.[0] as (File & { path?: string }) | undefined
+            if (!file?.path) return
+            const folder = await api.resolveFolder(file.path)
+            if (folder) openFolder(folder)
+        }
+        window.addEventListener('dragover', allow)
+        window.addEventListener('drop', drop)
+        return () => { window.removeEventListener('dragover', allow); window.removeEventListener('drop', drop) }
+    }, [modalOpen, view, openFolder])
+
+    // ----- Rendering ----------------------------------------------------------------------
+
+    const importance = useMemo(
+        () => (colorByImportance ? new Map([...analyses].map(([p, a]) => [p, a.importance])) : null),
+        [colorByImportance, analyses]
+    )
+    const breadcrumbs = tree && viewRoot ? pathTo(viewRoot, tree.parents) : []
+    const detailsNode = selected || viewRoot
+    const parentOf = useCallback((node: TreeNode) => tree?.parents.get(node) || null, [tree])
+    const pendingBytes = pendingTrash?.reduce((sum, n) => sum + n.size, 0) || 0
+
+    return (
+        <div className="relative flex h-screen w-full flex-col bg-[#070a13] text-slate-100 overflow-hidden">
+            {/* Title bar */}
+            <header
+                className="drag-region h-11 shrink-0 flex items-center justify-between border-b border-white/5 bg-[#0b0f1a]"
+                style={{
+                    paddingLeft: info.platform === 'darwin' ? 84 : 14,
+                    // On Windows the native window buttons overlay the right edge of the title bar
+                    paddingRight: 'calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 0.5rem)',
+                }}
+            >
+                <div className="flex items-center gap-2.5">
+                    <img src={iconUrl} alt="" className="w-5 h-5" draggable={false} />
+                    <span className="text-[13px] font-semibold text-slate-300 tracking-wide">SpaceScope</span>
+                </div>
+                <div className="no-drag flex items-center gap-1.5">
+                    {update?.hasUpdate && (
+                        <button
+                            onClick={() => api.openReleasePage()}
+                            className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-xs font-medium transition-colors"
+                            title={t('update.tooltip', { latest: update.latestVersion || '', current: update.currentVersion })}
+                            data-testid="update-badge"
+                        >
+                            <Download className="w-3.5 h-3.5" />
+                            {t('update.available', { version: update.latestVersion || '' })}
+                        </button>
+                    )}
+                    <button onClick={() => setShowSettings(true)} className="icon-button" title={t('settings.title')} data-testid="open-settings">
+                        <Settings className="w-4 h-4" />
+                    </button>
+                </div>
+            </header>
+
+            {view === 'welcome' && (
+                <Welcome
+                    info={info}
+                    recent={recent}
+                    onPick={pickFolder}
+                    onOpen={openFolder}
+                    onForget={async (folder) => setRecent(await api.forgetRecent(folder))}
+                />
+            )}
+
+            {view === 'scanning' && <ScanOverlay path={scanPath} progress={scanProgress} onCancel={cancelScan} />}
+
+            {view === 'explore' && tree && viewRoot && detailsNode && (
+                <div className="flex-1 flex min-h-0" data-testid="explore">
+                    <main className="flex-1 flex flex-col min-w-0">
+                        {/* Toolbar */}
+                        <div className="h-12 shrink-0 flex items-center gap-2 px-3 border-b border-white/5">
+                            <button onClick={closeFolder} className="icon-button" title={t('toolbar.home')} data-testid="go-home">
+                                <Home className="w-4 h-4" />
+                            </button>
+                            <nav className="flex-1 min-w-0 flex items-center gap-0.5 overflow-hidden text-sm" data-testid="breadcrumbs">
+                                {breadcrumbs.map((node, index) => {
+                                    const last = index === breadcrumbs.length - 1
+                                    return (
+                                        <span key={node.path} className={`flex items-center gap-0.5 ${last ? 'min-w-0' : 'shrink-0'}`}>
+                                            {index > 0 && <ChevronRight className="w-3.5 h-3.5 text-slate-600 shrink-0" />}
+                                            <button
+                                                onClick={() => { if (!last) { setViewRoot(node); setSelected(null) } }}
+                                                className={`px-1.5 py-1 rounded-md truncate ${last ? 'max-w-full text-white font-medium cursor-default' : 'max-w-[14rem] text-slate-400 hover:text-white hover:bg-white/5'}`}
+                                                title={node.path}
+                                            >
+                                                {index === 0 ? node.path : node.name}
+                                            </button>
+                                        </span>
+                                    )
+                                })}
+                            </nav>
+                            {analyses.size > 0 && (
+                                <button
+                                    onClick={() => setColorByImportance(!colorByImportance)}
+                                    className={`chip-button ${colorByImportance ? 'is-active' : ''}`}
+                                    title={t('toolbar.colorHelp')}
+                                    data-testid="toggle-color"
+                                >
+                                    <Palette className="w-3.5 h-3.5" />
+                                    {colorByImportance ? t('toolbar.colorImportance') : t('toolbar.colorFolder')}
+                                </button>
+                            )}
+                            <button onClick={rescan} className="chip-button" title={t('toolbar.rescanHelp')} data-testid="rescan">
+                                <RefreshCw className="w-3.5 h-3.5" />{t('toolbar.rescan')}
+                            </button>
+                            <button onClick={pickFolder} className="chip-button" title={t('toolbar.openHelp')}>
+                                <FolderOpen className="w-3.5 h-3.5" />{t('toolbar.open')}
+                            </button>
+                        </div>
+
+                        {/* Chart */}
+                        <div className="flex-1 min-h-0 relative chart-bg p-4">
+                            <Sunburst
+                                root={viewRoot}
+                                canGoUp={viewRoot !== tree.root}
+                                selectedPath={selected?.path || null}
+                                importance={importance}
+                                onHover={setHovered}
+                                onSelect={select}
+                                onZoom={zoomTo}
+                                onGoUp={goUp}
+                            />
+                            {colorByImportance && (
+                                <div className="absolute left-5 bottom-4 text-[11px] text-slate-400" data-testid="legend">
+                                    <div className="h-1.5 w-44 rounded-full" style={{ background: 'linear-gradient(90deg, hsl(0 72% 52%), hsl(75 72% 52%), hsl(150 72% 52%))' }} />
+                                    <div className="flex justify-between mt-1"><span>{t('legend.low')}</span><span>{t('legend.high')}</span></div>
+                                </div>
+                            )}
+                        </div>
+
+                        {/* Status bar */}
+                        <footer className="h-8 shrink-0 flex items-center justify-between gap-4 px-4 border-t border-white/5 text-[11px] text-slate-500">
+                            <span className="truncate font-mono">{hovered?.path || selected?.path || ''}</span>
+                            <span className="shrink-0 tabular-nums" data-testid="scan-stats">
+                                {t('status.summary', {
+                                    files: formatNumber(tree.root.fileCount || 0, locale),
+                                    folders: formatNumber(tree.stats.dirs, locale),
+                                    time: formatDuration(tree.stats.durationMs),
+                                })}
+                                {tree.stats.skipped > 0 && (
+                                    <span className="ml-3 text-amber-400/80" title={t('status.skippedHelp')}>
+                                        {t('status.skipped', { count: formatNumber(tree.stats.skipped, locale) })}
+                                    </span>
+                                )}
+                            </span>
+                        </footer>
+                    </main>
+
+                    <DetailsPanel
+                        node={detailsNode}
+                        viewRoot={viewRoot}
+                        scanRoot={tree.root}
+                        parentOf={parentOf}
+                        selected={selected}
+                        analyses={analyses}
+                        ghostAvailable={ghostEnabled}
+                        treeVersion={treeVersion}
+                        platform={info.platform}
+                        onSelect={select}
+                        onZoom={zoomTo}
+                        onTrash={requestTrash}
+                        onAnalyze={analyze}
+                        onHover={hoverFromList}
+                    />
+                </div>
+            )}
+
+            {showSettings && (
+                <SettingsModal
+                    version={info.version}
+                    preferences={preferences}
+                    ghostEnabled={ghostEnabled}
+                    ollama={ollama}
+                    update={update}
+                    checkingUpdate={checkingUpdate}
+                    onPreferences={onPreferences}
+                    onRefreshOllama={refreshOllama}
+                    onCheckUpdate={checkUpdate}
+                    onCacheCleared={() => { setAnalyses(new Map()); setColorByImportance(false) }}
+                    onClose={() => setShowSettings(false)}
+                />
+            )}
+
+            {ghostResults && !ghostRunning && (
+                <GhostResultsModal
+                    folderName={ghostResults.folder}
+                    results={ghostResults.results}
+                    onClose={() => setGhostResults(null)}
+                    onReveal={revealFromResults}
+                    onTrash={(paths) => {
+                        const nodes = tree ? paths.map(p => findByPath(tree.root, p)).filter((n): n is TreeNode => !!n) : []
+                        requestTrash(nodes)
+                    }}
+                />
+            )}
+
+            {ghostRunning && <GhostProgressModal progress={ghostProgress} cancelling={ghostCancelling} onCancel={cancelGhost} />}
+
+            {pendingTrash && (
+                <Modal
+                    title={<><AlertTriangle className="w-5 h-5 text-rose-400" />{t('trash.title')}</>}
+                    onClose={trashing ? undefined : () => setPendingTrash(null)}
+                    width="max-w-md"
+                    testId="confirm-trash"
+                    footer={
+                        <div className="flex justify-end gap-2">
+                            <button onClick={() => setPendingTrash(null)} disabled={trashing} className="secondary-button">{t('common.cancel')}</button>
+                            <button onClick={confirmTrash} disabled={trashing} className="primary-button !bg-rose-600 hover:!bg-rose-500" data-testid="confirm-trash-button" autoFocus>
+                                <Trash2 className="w-4 h-4" />{trashing ? t('trash.working') : t('trash.confirm')}
+                            </button>
+                        </div>
+                    }
+                >
+                    <div className="p-6">
+                        <p className="text-sm text-slate-300 leading-relaxed">
+                            {pendingTrash.length === 1
+                                ? t('trash.one', { size: formatBytes(pendingBytes) })
+                                : t('trash.many', { count: pendingTrash.length, size: formatBytes(pendingBytes) })}
+                        </p>
+                        <ul className="mt-3 max-h-40 overflow-y-auto rounded-lg bg-black/30 border border-white/5 p-3 space-y-1">
+                            {pendingTrash.slice(0, 50).map(node => (
+                                <li key={node.path} className="text-xs text-slate-300 font-mono break-all">{node.path}</li>
+                            ))}
+                            {pendingTrash.length > 50 && <li className="text-xs text-slate-500">…</li>}
+                        </ul>
+                        <p className="mt-3 text-xs text-slate-500">{info.platform === 'darwin' ? t('trash.noteMac') : t('trash.note')}</p>
+                    </div>
+                </Modal>
+            )}
+        </div>
+    )
+}

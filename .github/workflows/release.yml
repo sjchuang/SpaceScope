@@ -1,6 +1,6 @@
 name: Release
 
-# Pushing a version tag (e.g. v0.1.0) builds the Windows package and publishes a GitHub release.
+# Pushing a version tag (e.g. v0.2.0) tests the app, builds the Windows packages and publishes a GitHub release.
 on:
   push:
     tags: ['v*']
@@ -30,14 +30,22 @@ jobs:
 
       - run: npm ci
 
+      - run: npm run typecheck
+
+      - run: npm test
+
       - run: npm run dist
+
+      - name: End-to-end tests on the packaged app
+        shell: bash
+        run: SPACESCOPE_E2E_EXE="$PWD/release/win-unpacked/SpaceScope.exe" node tests/e2e/run.mjs
 
       - name: Publish GitHub release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" release/*.zip \
+          gh release create "$GITHUB_REF_NAME" release/*.zip release/SpaceScope-Setup-*.exe \
             --title "SpaceScope $GITHUB_REF_NAME" \
             --generate-notes \
             --verify-tag

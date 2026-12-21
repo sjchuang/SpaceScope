@@ -1,37 +1,204 @@
-import { app, BrowserWindow, ipcMain, shell } from 'electron'
-import { exec } from 'child_process'
+import { app, BrowserWindow, ipcMain, shell, dialog, Menu, clipboard, screen } from 'electron'
+import { execFile } from 'child_process'
 import path from 'path'
 import fs from 'fs/promises'
-import { scanDirectory, FileNode, DirectoryNode } from './scanner'
-import { initDatabase, getFileAnalysisByModifiedAt, upsertFileAnalysis, getSettings, saveSettings, getAllAnalysesForDirectory, getLastFolder, setLastFolder, type GhostSettings, type FileAnalysis } from './database'
-import { getFileCategory, quickAssess, judgeItem, getOllamaStatus, type ItemFacts } from './ai-service'
+import { appendFileSync, mkdirSync } from 'fs'
+import { scanDirectory, ScanCancelledError, type ScanNode, type DirectoryNode } from './scanner'
+import {
+    configureDatabase, initDatabase, closeDatabase, getAppValue, setAppValue,
+    getFileAnalysisByModifiedAt, upsertFileAnalysis, getAllAnalysesForDirectory, deleteAnalysesUnder,
+    clearAllAnalyses, getSettings, saveSettings, type GhostSettings, type FileAnalysis,
+} from './database'
+import { getFileCategory, quickAssess, judgeItem, describeImage, getOllamaStatus, type ItemFacts } from './ai-service'
+import { isNewerVersion, isInsidePath, mapWithConcurrency, looksBinary } from './util'
 // Bundled by esbuild, so the version is correct even when run as `electron dist-electron/main.js`
 import { version as APP_VERSION } from '../package.json'
 
 const GITHUB_REPO = 'sjchuang/SpaceScope'
 const RELEASES_PAGE = `https://github.com/${GITHUB_REPO}/releases/latest`
+const MAX_RECENT_FOLDERS = 8
+const MAX_IMAGE_BYTES_FOR_VISION = 20 * 1024 * 1024
+
+// Same data folder whether started from source or as a packaged app. Tests point it somewhere disposable.
+app.setName('SpaceScope')
+if (process.env.SPACESCOPE_USER_DATA) app.setPath('userData', process.env.SPACESCOPE_USER_DATA)
+
+const DIST = path.join(__dirname, '../dist')
+
+let win: BrowserWindow | null = null
 let latestReleaseUrl = RELEASES_PAGE
+/** Folder of the last completed scan. File operations are only allowed inside it. */
+let scannedRoot: string | null = null
+let activeScan: { cancelled: boolean } | null = null
+let activeGhostScan: { cancelled: boolean } | null = null
 
-export interface UpdateInfo {
-    currentVersion: string
-    latestVersion: string | null
-    hasUpdate: boolean
-    error?: string
+interface Preferences {
+    language: 'auto' | 'en' | 'zh-TW'
+    /** null until the user has made a choice: then it follows whether Ollama is available */
+    ghostEnabled: boolean | null
 }
 
-// Compare dotted numeric versions ("v0.2.0" vs "0.1.0"); pre-release suffixes are ignored
-function isNewerVersion(latest: string, current: string): boolean {
-    const parse = (v: string) => v.replace(/^v/i, '').split('-')[0].split('.').map(n => parseInt(n, 10) || 0)
-    const a = parse(latest), b = parse(current)
-    for (let i = 0; i < Math.max(a.length, b.length); i++) {
-        const diff = (a[i] || 0) - (b[i] || 0)
-        if (diff !== 0) return diff > 0
+const DEFAULT_PREFERENCES: Preferences = { language: 'auto', ghostEnabled: null }
+
+// ---------------------------------------------------------------------------------------------
+// Logging: problems in the field end up in <userData>/logs/main.log
+// ---------------------------------------------------------------------------------------------
+
+function logError(context: string, error: unknown): void {
+    const message = error instanceof Error ? `${error.message}\n${error.stack}` : String(error)
+    console.error(`[${context}]`, error)
+    try {
+        const dir = path.join(app.getPath('userData'), 'logs')
+        mkdirSync(dir, { recursive: true })
+        appendFileSync(path.join(dir, 'main.log'), `${new Date().toISOString()} [${context}] ${message}\n`)
+    } catch { /* logging must never take the app down */ }
+}
+
+process.on('uncaughtException', (error) => logError('uncaughtException', error))
+process.on('unhandledRejection', (error) => logError('unhandledRejection', error))
+
+// ---------------------------------------------------------------------------------------------
+// Window
+// ---------------------------------------------------------------------------------------------
+
+interface WindowState { x?: number, y?: number, width: number, height: number, maximized: boolean }
+
+function loadWindowState(): WindowState {
+    const fallback: WindowState = { width: 1280, height: 820, maximized: false }
+    const saved = getAppValue<WindowState | null>('windowState', null)
+    if (!saved || !Number.isFinite(saved.width) || !Number.isFinite(saved.height)) return fallback
+    // Only restore a position that is still on a connected display
+    if (saved.x !== undefined && saved.y !== undefined) {
+        const area = screen.getDisplayMatching({ x: saved.x, y: saved.y, width: saved.width, height: saved.height }).workArea
+        const visible = saved.x < area.x + area.width - 80 && saved.x + saved.width > area.x + 80
+            && saved.y < area.y + area.height - 80 && saved.y >= area.y - 10
+        if (!visible) return { ...fallback, maximized: saved.maximized }
     }
-    return false
+    return saved
 }
 
-async function checkForUpdate(): Promise<UpdateInfo> {
-    const info: UpdateInfo = { currentVersion: APP_VERSION, latestVersion: null, hasUpdate: false }
+function createWindow(): void {
+    const state = loadWindowState()
+
+    win = new BrowserWindow({
+        x: state.x,
+        y: state.y,
+        width: state.width,
+        height: state.height,
+        minWidth: 940,
+        minHeight: 600,
+        show: false,
+        title: 'SpaceScope',
+        // macOS: inset traffic lights. Windows: hide the native title bar but keep
+        // the minimize/maximize/close buttons as an overlay on our custom title bar.
+        ...(process.platform === 'darwin'
+            ? { titleBarStyle: 'hiddenInset' as const }
+            : process.platform === 'win32'
+                ? {
+                    titleBarStyle: 'hidden' as const,
+                    titleBarOverlay: { color: '#0b0f1a', symbolColor: '#94a3b8', height: 44 },
+                }
+                : {}),
+        icon: path.join(__dirname, '../assets/icon.png'),
+        backgroundColor: '#070a13',
+        webPreferences: {
+            preload: path.join(__dirname, 'preload.js'),
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true,
+            spellcheck: false,
+        },
+    })
+
+    // Show the window once there is something to see. 'ready-to-show' is the ideal moment but is
+    // not emitted on every system, so the end of loading and a timer act as safety nets:
+    // whatever happens, the window appears.
+    const reveal = () => {
+        if (!win || win.isDestroyed() || win.isVisible()) return
+        if (state.maximized) win.maximize()
+        win.show()
+    }
+    win.once('ready-to-show', reveal)
+    win.webContents.once('did-finish-load', reveal)
+    win.webContents.once('did-fail-load', reveal)
+    setTimeout(reveal, 3000)
+
+    win.on('close', () => {
+        if (!win) return
+        const bounds = win.getNormalBounds()
+        setAppValue('windowState', { ...bounds, maximized: win.isMaximized() })
+    })
+    win.on('closed', () => { win = null })
+
+    // The app is a single local page: never navigate away from it, never open child windows
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    win.webContents.on('will-navigate', (event) => event.preventDefault())
+
+    if (!app.isPackaged) {
+        win.webContents.on('before-input-event', (_event, input) => {
+            if (input.type === 'keyDown' && input.key === 'F12') win?.webContents.toggleDevTools()
+        })
+    }
+
+    win.loadFile(path.join(DIST, 'index.html'))
+}
+
+function send(channel: string, payload: unknown): void {
+    if (win && !win.isDestroyed()) win.webContents.send(channel, payload)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------------------------
+
+async function isDirectory(target: string): Promise<boolean> {
+    try {
+        return (await fs.stat(target)).isDirectory()
+    } catch {
+        return false
+    }
+}
+
+async function getRecentFolders(): Promise<string[]> {
+    const recent = getAppValue<string[]>('recentFolders', []).filter(p => typeof p === 'string')
+    const checks = await Promise.all(recent.map(isDirectory))
+    return recent.filter((_, i) => checks[i])
+}
+
+function rememberFolder(folder: string): void {
+    const recent = getAppValue<string[]>('recentFolders', []).filter(p => p !== folder)
+    setAppValue('recentFolders', [folder, ...recent].slice(0, MAX_RECENT_FOLDERS))
+}
+
+/** Well-known folders and drives offered on the welcome screen */
+async function getPlaces(): Promise<{ id: string, path: string }[]> {
+    const places: { id: string, path: string }[] = []
+    for (const id of ['home', 'desktop', 'documents', 'downloads', 'pictures'] as const) {
+        try {
+            const target = app.getPath(id)
+            if (await isDirectory(target)) places.push({ id, path: target })
+        } catch { /* not every platform has every folder */ }
+    }
+    if (process.platform === 'win32') {
+        const letters = 'CDEFGHIJKLMNOPQRSTUVWXYZ'.split('')
+        const present = await Promise.all(letters.map(l => isDirectory(`${l}:\\`)))
+        letters.forEach((l, i) => { if (present[i]) places.push({ id: 'drive', path: `${l}:\\` }) })
+    } else {
+        places.push({ id: 'drive', path: '/' })
+    }
+    return places
+}
+
+/** Guard for every file operation the renderer asks for: only inside the folder that was scanned */
+function assertInsideScannedRoot(target: unknown): string {
+    if (typeof target !== 'string' || !scannedRoot || !isInsidePath(scannedRoot, target)) {
+        throw new Error('Path is outside the scanned folder')
+    }
+    return target
+}
+
+async function checkForUpdate() {
+    const info = { currentVersion: APP_VERSION, latestVersion: null as string | null, hasUpdate: false, error: undefined as string | undefined }
     try {
         const response = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
             headers: { 'Accept': 'application/vnd.github+json', 'User-Agent': 'SpaceScope' },
@@ -51,246 +218,104 @@ async function checkForUpdate(): Promise<UpdateInfo> {
     return info
 }
 
-// The built directory structure
-//
-// ├─┬─ dist
-// │ └── index.html
-// │
-// ├─┬─ dist-electron
-// │ ├── main.js
-// │ └── preload.js
-//
-process.env.DIST = path.join(__dirname, '../dist')
-process.env.VITE_PUBLIC = app.isPackaged ? process.env.DIST : path.join(process.env.DIST, '../public')
-
-let win: BrowserWindow | null
-let ghostScanCancelled = false
-
-// 🚧 Use ['ENV_NAME'] avoid vite:define plugin - Vite@2.x
-const VITE_DEV_SERVER_URL = process.env['VITE_DEV_SERVER_URL']
-
-function createWindow() {
-    win = new BrowserWindow({
-        width: 1200,
-        height: 800,
-        // macOS: inset traffic lights. Windows: hide the native title bar but keep
-        // the minimize/maximize/close buttons as an overlay on our custom title bar.
-        ...(process.platform === 'darwin'
-            ? { titleBarStyle: 'hiddenInset' as const }
-            : process.platform === 'win32'
-                ? {
-                    titleBarStyle: 'hidden' as const,
-                    titleBarOverlay: { color: '#0a101d', symbolColor: '#94a3b8', height: 40 },
-                }
-                : {}),
-        icon: path.join(__dirname, '../assets/icon.png'),
-        webPreferences: {
-            preload: path.join(__dirname, 'preload.js'),
-        },
-        // visualEffectState: 'active',
-        // vibrancy: 'under-window', // Glass effect on Mac
-        // Transparent bg for glass effect on Mac; opaque elsewhere to avoid a white flash on load
-        backgroundColor: process.platform === 'darwin' ? '#00000000' : '#030712',
+/** Is the Ollama program installed, even though its server may not be running? */
+function isOllamaInstalled(): Promise<boolean> {
+    return new Promise((resolve) => {
+        execFile('ollama', ['--version'], { timeout: 5000, windowsHide: true }, (error) => resolve(!error))
     })
+}
 
-    // Test active push message to Renderer-process.
-    win.webContents.on('did-finish-load', () => {
-        win?.webContents.send('main-process-message', (new Date).toLocaleString())
-    })
+// ---------------------------------------------------------------------------------------------
+// Ghost file analysis
+// ---------------------------------------------------------------------------------------------
 
-    if (VITE_DEV_SERVER_URL) {
-        win.loadURL(VITE_DEV_SERVER_URL)
-    } else {
-        // win.loadFile('dist/index.html')
-        win.loadFile(path.join(process.env.DIST, 'index.html'))
+type GhostScanResult =
+    | { ok: true, results: FileAnalysis[], failed: number, error: string, cancelled: boolean }
+    | { ok: false, reason: 'ollama-not-running' | 'model-missing' | 'error', model?: string, message?: string }
+
+async function readExcerpt(filePath: string, bytes = 4096): Promise<{ text: string, bytesRead: number, binary: boolean }> {
+    const handle = await fs.open(filePath, 'r')
+    try {
+        const { buffer, bytesRead } = await handle.read(Buffer.alloc(bytes), 0, bytes, 0)
+        const chunk = buffer.subarray(0, bytesRead)
+        return { text: chunk.toString('utf-8'), bytesRead, binary: looksBinary(chunk) }
+    } finally {
+        await handle.close()
     }
 }
 
-// Quit when all windows are closed, except on macOS. There, it's common
-// for applications and their menu bar to stay active until the user quits
-// explicitly with Cmd + Q.
-app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') {
-        app.quit()
-    }
-})
+async function runGhostScan(dirPath: string, language: 'English' | 'Traditional Chinese'): Promise<GhostScanResult> {
+    const settings = getSettings()
+    const status = await getOllamaStatus()
+    if (!status.running) return { ok: false, reason: 'ollama-not-running' }
+    if (!status.models.some(m => m.name === settings.llmModel)) return { ok: false, reason: 'model-missing', model: settings.llmModel }
+    const useVision = settings.analyzeImages && status.models.some(m => m.name === settings.vlmModel)
 
-app.on('activate', () => {
-    // On OS X it's common to re-create a window in the app when the
-    // dock icon is clicked and there are no other windows open.
-    if (BrowserWindow.getAllWindows().length === 0) {
-        createWindow()
-    }
-})
+    if (activeGhostScan) activeGhostScan.cancelled = true
+    const signal = { cancelled: false }
+    activeGhostScan = signal
 
-app.whenReady().then(() => {
-    // Lets Windows group the taskbar button with the installed shortcut
-    if (process.platform === 'win32') app.setAppUserModelId('com.sjchuang.spacescope')
+    const progress = (current: number, total: number, currentFile: string, phase: 'preparing' | 'looking' | 'judging') =>
+        send('ghost:progress', { current, total, currentFile, phase })
 
-    ipcMain.handle('scan-directory', async (event, path) => {
-        return await scanDirectory(path)
-    })
-
-    ipcMain.handle('dialog:openFile', async () => {
-        const { dialog } = require('electron')
-        const result = await dialog.showOpenDialog({
-            properties: ['openDirectory']
-        })
-        if (result.canceled || !result.filePaths[0]) return null
-        // Remember the folder so it can be reopened on the next launch
-        setLastFolder(result.filePaths[0])
-        return result.filePaths[0]
-    })
-
-    // Folder selected last time, or null if there is none or it no longer exists
-    ipcMain.handle('app:getLastFolder', async () => {
-        const lastFolder = getLastFolder()
-        if (!lastFolder) return null
+    try {
+        progress(0, 0, '', 'preparing')
+        let root: DirectoryNode
         try {
-            return (await fs.stat(lastFolder)).isDirectory() ? lastFolder : null
-        } catch {
-            return null
-        }
-    })
-
-    ipcMain.handle('shell:open', async (_, path) => {
-        const { shell } = require('electron')
-        await shell.openPath(path)
-    })
-
-    ipcMain.handle('shell:trash', async (_, path) => {
-        const { shell } = require('electron')
-        console.log('[Main] Moving to trash:', path)
-        try {
-            await shell.trashItem(path)
+            root = (await scanDirectory(dirPath, { signal })).root
         } catch (e) {
-            console.error('[Main] Trash error:', e)
+            if (e instanceof ScanCancelledError) return { ok: true, results: [], failed: 0, error: '', cancelled: true }
             throw e
         }
-    })
 
-    ipcMain.handle('fs:readPreview', async (_, filePath) => {
-        const fs = require('fs/promises')
-        try {
-            const content = await fs.readFile(filePath, { encoding: 'utf-8', flag: 'r' })
-            return content.slice(0, 2048) // Limit to 2KB
-        } catch (e) {
-            return null
-        }
-    })
-
-    ipcMain.handle('check-ollama', async () => {
-        return new Promise((resolve) => {
-            exec('ollama --version', (error) => {
-                if (error) {
-                    resolve(false)
-                } else {
-                    resolve(true)
-                }
-            })
-        })
-    })
-
-    // Update check IPC Handlers
-
-    ipcMain.handle('app:checkUpdate', async () => {
-        return await checkForUpdate()
-    })
-
-    ipcMain.handle('app:openReleasePage', async () => {
-        await shell.openExternal(latestReleaseUrl)
-    })
-
-    // Ollama version and installed models, for the model menus in Settings
-    ipcMain.handle('ollama:getStatus', async () => {
-        return await getOllamaStatus()
-    })
-
-    // Ghost File Detection IPC Handlers
-
-    ipcMain.handle('ghost:getSettings', async () => {
-        return getSettings()
-    })
-
-    ipcMain.handle('ghost:saveSettings', async (_, settings: Partial<GhostSettings>) => {
-        saveSettings(settings)
-        return getSettings()
-    })
-
-    ipcMain.handle('ghost:getAnalyses', async (_, dirPath: string) => {
-        return getAllAnalysesForDirectory(dirPath)
-    })
-
-    ipcMain.handle('ghost:cancelScan', async () => {
-        ghostScanCancelled = true
-    })
-
-    ipcMain.handle('ghost:clearCache', async () => {
-        const { clearAllAnalyses } = require('./database')
-        const count = clearAllAnalyses()
-        return { success: true, count }
-    })
-
-    ipcMain.handle('ghost:clearDirectoryCache', async (_, dirPath: string) => {
-        const { clearDirectoryAnalyses } = require('./database')
-        const count = clearDirectoryAnalyses(dirPath)
-        return { success: true, count }
-    })
-
-    ipcMain.handle('ghost:startScan', async (event, dirPath: string) => {
-        ghostScanCancelled = false
-        const settings = getSettings()
-
-        // Only scan immediate children (non-recursive)
-        console.log(`[Ghost Scan] Starting scan for directory: ${dirPath}`)
-        const dirNode = await scanDirectory(dirPath) as DirectoryNode
-
-        // Get only the immediate children (files and directories)
-        const items = dirNode.children || []
-        const totalItems = items.length
-        console.log(`[Ghost Scan] Found ${totalItems} items to analyze (non-recursive)`)
-
-        // Send initial progress
-        win?.webContents.send('ghost:scanProgress', {
-            current: 0,
-            total: totalItems,
-            currentFile: '',
-            status: 'starting'
-        })
-
+        // Placeholders for merged small files are not real items
+        const items = root.children.filter(c => !(c.type === 'file' && c.aggregate))
         const results: FileAnalysis[] = []
-        let completed = 0
+        const pending: ScanNode[] = []
+        for (const item of items) {
+            const cached = getFileAnalysisByModifiedAt(item.path, item.modifiedAt)
+            if (cached) results.push(cached)
+            else pending.push(item)
+        }
+
+        const total = items.length
+        let done = results.length
         let failed = 0
         let firstError = ''
+        const extensionOf = (item: ScanNode) => item.type === 'file' ? path.extname(item.name).toLowerCase() : ''
 
-        // Read only the beginning of a text file, however large it is
-        const readExcerpt = async (filePath: string): Promise<string> => {
-            const handle = await fs.open(filePath, 'r')
-            try {
-                const { buffer, bytesRead } = await handle.read(Buffer.alloc(4096), 0, 4096, 0)
-                return buffer.subarray(0, bytesRead).toString('utf-8')
-            } finally {
-                await handle.close()
-            }
+        // Phase 1: let the vision model look at the images. Done before any judging so that
+        // Ollama does not have to swap the two models in and out of memory for every file.
+        const imageDescriptions = new Map<string, string>()
+        if (useVision) {
+            const images = pending.filter(item => item.type === 'file'
+                && getFileCategory(extensionOf(item)) === 'image'
+                && !/\.(svg|ico)$/i.test(item.name)
+                && item.size > 0 && item.size <= MAX_IMAGE_BYTES_FOR_VISION
+                && !quickAssess(item.name, false).skip)
+            let looked = 0
+            await mapWithConcurrency(images, 2, async (item) => {
+                if (signal.cancelled) return
+                try {
+                    imageDescriptions.set(item.path, await describeImage(item.path, settings.vlmModel))
+                } catch (e) {
+                    // The item is still judged afterwards, just without a description
+                    logError('describeImage', e)
+                }
+                progress(++looked, images.length, item.name, 'looking')
+            })
         }
 
-        // Analyze single item with real-time progress update
-        const analyzeItem = async (item: FileNode | DirectoryNode, idx: number): Promise<FileAnalysis | null> => {
-            if (ghostScanCancelled) return null
-            const ext = item.type === 'file' ? path.extname(item.name).toLowerCase() : ''
+        // Phase 2: judge every item with the file-importance skill
+        progress(done, total, '', 'judging')
+        await mapWithConcurrency(pending, 4, async (item) => {
+            if (signal.cancelled) return
+            const extension = extensionOf(item)
+            let summary: string, importance: number, category: string
 
-            const existing = getFileAnalysisByModifiedAt(item.path, item.modifiedAt)
-            if (existing) {
-                completed++
-                win?.webContents.send('ghost:scanProgress', { current: completed, total: totalItems, currentFile: `✓ ${item.name}`, status: 'analyzing' })
-                return existing
-            }
-
-            let summary = '', importance = 50
-            const qr = quickAssess(item.name, item.type === 'directory')
-
-            if (qr.skip) {
-                summary = qr.summary!; importance = qr.score!
+            const quick = quickAssess(item.name, item.type === 'directory', language)
+            if (quick.skip) {
+                summary = quick.summary!; importance = quick.score!; category = quick.category || 'unknown'
             } else {
                 try {
                     const facts: ItemFacts = {
@@ -300,44 +325,257 @@ app.whenReady().then(() => {
                     if (item.type === 'directory') {
                         facts.children = item.children.map(c => ({ name: c.name, type: c.type, size: c.size }))
                     } else {
-                        facts.category = getFileCategory(ext)
-                        if (facts.category === 'text') facts.contentExcerpt = await readExcerpt(item.path)
+                        facts.category = getFileCategory(extension)
+                        if (facts.category === 'text') facts.contentExcerpt = (await readExcerpt(item.path)).text
+                        else if (imageDescriptions.has(item.path)) facts.imageDescription = imageDescriptions.get(item.path)
                     }
-                    // Judged with the file-importance skill, using the model chosen in Settings
-                    const judgment = await judgeItem(facts, settings.importanceRules, settings.llmModel)
-                    summary = judgment.summary; importance = judgment.score
+                    const judgment = await judgeItem(facts, settings.importanceRules, settings.llmModel, language)
+                    summary = judgment.summary; importance = judgment.score; category = judgment.category
                 } catch (e) {
                     // A failed judgment is reported, not cached, so the next scan tries again
                     failed++
                     if (!firstError) firstError = e instanceof Error ? e.message : String(e)
-                    completed++
-                    win?.webContents.send('ghost:scanProgress', { current: completed, total: totalItems, currentFile: `✗ ${item.name}`, status: 'analyzing' })
-                    console.warn(`[${completed}/${totalItems}] ${item.name} failed:`, e)
-                    return null
+                    progress(++done, total, item.name, 'judging')
+                    return
                 }
             }
 
-            completed++
-            win?.webContents.send('ghost:scanProgress', { current: completed, total: totalItems, currentFile: `✓ ${item.name}`, status: 'analyzing' })
-            console.log(`[${completed}/${totalItems}] ${item.name} (${importance})`)
+            if (signal.cancelled) return
+            results.push(upsertFileAnalysis({
+                path: item.path, name: item.name, size: item.size, type: item.type,
+                extension, modifiedAt: item.modifiedAt, summary, importance, category,
+            }))
+            progress(++done, total, item.name, 'judging')
+        })
 
-            return upsertFileAnalysis({ path: item.path, name: item.name, size: item.size, type: item.type, extension: ext, modifiedAt: item.modifiedAt, summary, importance })
+        return { ok: true, results, failed, error: firstError, cancelled: signal.cancelled }
+    } catch (e) {
+        logError('ghostScan', e)
+        return { ok: false, reason: 'error', message: e instanceof Error ? e.message : String(e) }
+    } finally {
+        if (activeGhostScan === signal) activeGhostScan = null
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// IPC
+// ---------------------------------------------------------------------------------------------
+
+function registerIpcHandlers(): void {
+    ipcMain.handle('app:getInfo', async () => {
+        const recent = await getRecentFolders()
+        return {
+            version: APP_VERSION,
+            platform: process.platform,
+            locale: app.getLocale(),
+            preferences: { ...DEFAULT_PREFERENCES, ...getAppValue<Partial<Preferences>>('preferences', {}) },
+            places: await getPlaces(),
+            recentFolders: recent,
+            // Reopened automatically on startup
+            lastFolder: getAppValue<boolean>('folderOpen', true) ? recent[0] || null : null,
         }
-
-        // Parallel: 8 at a time for max speed
-        const BATCH = 8
-        for (let i = 0; i < items.length; i += BATCH) {
-            if (ghostScanCancelled) { win?.webContents.send('ghost:scanProgress', { current: completed, total: totalItems, currentFile: '', status: 'cancelled' }); return { success: false, reason: 'cancelled', results, failed, error: firstError } }
-            const batch = await Promise.all(items.slice(i, i + BATCH).map((item, j) => analyzeItem(item, i + j + 1)))
-            batch.forEach(r => r && results.push(r))
-        }
-
-        win?.webContents.send('ghost:scanProgress', { current: totalItems, total: totalItems, currentFile: '', status: 'completed' })
-        return { success: true, results, failed, error: firstError }
     })
 
-    // Initialize database on app ready
-    initDatabase()
+    ipcMain.handle('app:setPreferences', (_, changes: Partial<Preferences>) => {
+        const current = { ...DEFAULT_PREFERENCES, ...getAppValue<Partial<Preferences>>('preferences', {}) }
+        if (changes.language === 'auto' || changes.language === 'en' || changes.language === 'zh-TW') current.language = changes.language
+        if (typeof changes.ghostEnabled === 'boolean') current.ghostEnabled = changes.ghostEnabled
+        setAppValue('preferences', current)
+        return current
+    })
 
-    createWindow()
-})
+    ipcMain.handle('app:checkUpdate', () => checkForUpdate())
+    ipcMain.handle('app:openReleasePage', () => shell.openExternal(latestReleaseUrl))
+    ipcMain.handle('app:copyText', (_, text: string) => clipboard.writeText(String(text)))
+
+    // Folders -------------------------------------------------------------------------------
+
+    ipcMain.handle('folder:pick', async () => {
+        // Lets automated tests choose a folder without the native dialog
+        if (process.env.SPACESCOPE_E2E_PICK) return process.env.SPACESCOPE_E2E_PICK
+        const result = win
+            ? await dialog.showOpenDialog(win, { properties: ['openDirectory'] })
+            : await dialog.showOpenDialog({ properties: ['openDirectory'] })
+        return result.canceled ? null : result.filePaths[0] || null
+    })
+
+    // A dropped file opens the folder that contains it
+    ipcMain.handle('folder:resolve', async (_, target: string) => {
+        if (typeof target !== 'string' || !target) return null
+        try {
+            const stats = await fs.stat(target)
+            return stats.isDirectory() ? target : path.dirname(target)
+        } catch {
+            return null
+        }
+    })
+
+    ipcMain.handle('folder:recent', () => getRecentFolders())
+
+    ipcMain.handle('folder:forgetRecent', (_, folder: string) => {
+        setAppValue('recentFolders', getAppValue<string[]>('recentFolders', []).filter(p => p !== folder))
+        return getRecentFolders()
+    })
+
+    // The welcome screen was opened on purpose: do not jump back into the last folder next time
+    ipcMain.handle('folder:close', () => {
+        scannedRoot = null
+        setAppValue('folderOpen', false)
+    })
+
+    // Scanning ------------------------------------------------------------------------------
+
+    ipcMain.handle('scan:start', async (_, target: string) => {
+        if (activeScan) activeScan.cancelled = true
+        const signal = { cancelled: false }
+        activeScan = signal
+        try {
+            if (typeof target !== 'string' || !(await isDirectory(target))) {
+                return { ok: false, reason: 'not-found' }
+            }
+            const result = await scanDirectory(target, {
+                signal,
+                onProgress: (progress) => send('scan:progress', progress),
+            })
+            scannedRoot = result.root.path
+            rememberFolder(result.root.path)
+            setAppValue('folderOpen', true)
+            return { ok: true, root: result.root, stats: result.stats }
+        } catch (e) {
+            if (e instanceof ScanCancelledError) return { ok: false, reason: 'cancelled' }
+            logError('scan', e)
+            return { ok: false, reason: 'error', message: e instanceof Error ? e.message : String(e) }
+        } finally {
+            if (activeScan === signal) activeScan = null
+        }
+    })
+
+    ipcMain.handle('scan:cancel', () => {
+        if (activeScan) activeScan.cancelled = true
+    })
+
+    // Files ---------------------------------------------------------------------------------
+
+    ipcMain.handle('fs:open', async (_, target: string) => {
+        const error = await shell.openPath(assertInsideScannedRoot(target))
+        return { ok: !error, message: error }
+    })
+
+    ipcMain.handle('fs:reveal', (_, target: string) => {
+        shell.showItemInFolder(assertInsideScannedRoot(target))
+    })
+
+    ipcMain.handle('fs:preview', async (_, target: string) => {
+        try {
+            const filePath = assertInsideScannedRoot(target)
+            const stats = await fs.stat(filePath)
+            if (!stats.isFile()) return { kind: 'none' }
+            if (stats.size === 0) return { kind: 'empty' }
+            const excerpt = await readExcerpt(filePath)
+            if (excerpt.binary) return { kind: 'binary' }
+            return { kind: 'text', text: excerpt.text.slice(0, 3000), truncated: stats.size > excerpt.bytesRead }
+        } catch {
+            return { kind: 'none' }
+        }
+    })
+
+    ipcMain.handle('fs:trash', async (_, targets: string[]) => {
+        const trashed: string[] = []
+        const failed: { path: string, message: string }[] = []
+        for (const target of Array.isArray(targets) ? targets : []) {
+            try {
+                const itemPath = assertInsideScannedRoot(target)
+                // The scanned folder itself is never deleted from inside the app
+                if (path.resolve(itemPath) === path.resolve(scannedRoot!)) throw new Error('Cannot delete the scanned folder itself')
+                if (process.env.SPACESCOPE_E2E_TRASH) {
+                    // Automated tests move items here instead of filling the real Recycle Bin
+                    await fs.rename(itemPath, path.join(process.env.SPACESCOPE_E2E_TRASH, `${Date.now()}-${path.basename(itemPath)}`))
+                } else {
+                    await shell.trashItem(itemPath)
+                }
+                deleteAnalysesUnder(itemPath)
+                trashed.push(target)
+            } catch (e) {
+                failed.push({ path: String(target), message: e instanceof Error ? e.message : String(e) })
+            }
+        }
+        return { trashed, failed }
+    })
+
+    // Ollama and ghost files ----------------------------------------------------------------
+
+    ipcMain.handle('ollama:getStatus', async () => {
+        const status = await getOllamaStatus()
+        return { ...status, installed: status.running || await isOllamaInstalled() }
+    })
+
+    ipcMain.handle('ghost:getSettings', () => getSettings())
+
+    ipcMain.handle('ghost:saveSettings', (_, settings: Partial<GhostSettings>) => {
+        saveSettings(settings || {})
+        return getSettings()
+    })
+
+    ipcMain.handle('ghost:getAnalyses', (_, dirPath: string) => {
+        return typeof dirPath === 'string' ? getAllAnalysesForDirectory(dirPath) : []
+    })
+
+    ipcMain.handle('ghost:startScan', (_, dirPath: string, language: string) => {
+        return runGhostScan(assertInsideScannedRoot(dirPath), language === 'Traditional Chinese' ? 'Traditional Chinese' : 'English')
+    })
+
+    ipcMain.handle('ghost:cancelScan', () => {
+        if (activeGhostScan) activeGhostScan.cancelled = true
+    })
+
+    ipcMain.handle('ghost:clearCache', () => ({ count: clearAllAnalyses() }))
+}
+
+// ---------------------------------------------------------------------------------------------
+// App lifecycle
+// ---------------------------------------------------------------------------------------------
+
+if (!app.requestSingleInstanceLock()) {
+    app.quit()
+} else {
+    app.on('second-instance', () => {
+        if (!win) return
+        if (win.isMinimized()) win.restore()
+        win.focus()
+    })
+
+    app.on('window-all-closed', () => {
+        // On macOS apps stay active until the user quits explicitly with Cmd + Q
+        if (process.platform !== 'darwin') app.quit()
+    })
+
+    app.on('activate', () => {
+        if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    })
+
+    app.on('will-quit', () => {
+        if (activeScan) activeScan.cancelled = true
+        if (activeGhostScan) activeGhostScan.cancelled = true
+        closeDatabase()
+    })
+
+    app.whenReady().then(() => {
+        // Lets Windows group the taskbar button with the installed shortcut
+        if (process.platform === 'win32') app.setAppUserModelId('com.sjchuang.spacescope')
+        // The app has its own title bar and shortcuts; the default menu only matters on macOS
+        if (process.platform !== 'darwin') Menu.setApplicationMenu(null)
+
+        try {
+            configureDatabase(app.getPath('userData'))
+            initDatabase()
+        } catch (e) {
+            logError('database', e)
+            dialog.showErrorBox('SpaceScope', `The settings database could not be opened.\n\n${e instanceof Error ? e.message : e}`)
+            app.quit()
+            return
+        }
+
+        registerIpcHandlers()
+        createWindow()
+    })
+}
