@@ -4,7 +4,7 @@ import path from 'path'
 import fs from 'fs/promises'
 import { scanDirectory, FileNode, DirectoryNode } from './scanner'
 import { initDatabase, getFileAnalysisByModifiedAt, upsertFileAnalysis, getSettings, saveSettings, getAllAnalysesForDirectory, getLastFolder, setLastFolder, type GhostSettings, type FileAnalysis } from './database'
-import { analyzeTextFile, analyzeImage, analyzeVideo, scoreImportance, getFileCategory } from './ai-service'
+import { getFileCategory, quickAssess, judgeItem, getOllamaStatus, type ItemFacts } from './ai-service'
 // Bundled by esbuild, so the version is correct even when run as `electron dist-electron/main.js`
 import { version as APP_VERSION } from '../package.json'
 
@@ -201,6 +201,11 @@ app.whenReady().then(() => {
         await shell.openExternal(latestReleaseUrl)
     })
 
+    // Ollama version and installed models, for the model menus in Settings
+    ipcMain.handle('ollama:getStatus', async () => {
+        return await getOllamaStatus()
+    })
+
     // Ghost File Detection IPC Handlers
 
     ipcMain.handle('ghost:getSettings', async () => {
@@ -254,8 +259,20 @@ app.whenReady().then(() => {
         })
 
         const results: FileAnalysis[] = []
-        const { quickAssess, analyzeAndScore } = require('./ai-service')
         let completed = 0
+        let failed = 0
+        let firstError = ''
+
+        // Read only the beginning of a text file, however large it is
+        const readExcerpt = async (filePath: string): Promise<string> => {
+            const handle = await fs.open(filePath, 'r')
+            try {
+                const { buffer, bytesRead } = await handle.read(Buffer.alloc(4096), 0, 4096, 0)
+                return buffer.subarray(0, bytesRead).toString('utf-8')
+            } finally {
+                await handle.close()
+            }
+        }
 
         // Analyze single item with real-time progress update
         const analyzeItem = async (item: FileNode | DirectoryNode, idx: number): Promise<FileAnalysis | null> => {
@@ -276,21 +293,28 @@ app.whenReady().then(() => {
                 summary = qr.summary!; importance = qr.score!
             } else {
                 try {
-                    // Use faster model: qwen2.5:3b for balance of speed and quality
-                    const fastModel = 'qwen2.5:3b'
-                    if (item.type === 'directory') {
-                        const childNames = (item as DirectoryNode).children.map(c => c.name).slice(0, 10)
-                        const r = await analyzeAndScore(item.name, 'dir', `Has: ${childNames.join(', ')}`, settings.importanceRules, fastModel)
-                        summary = r.summary; importance = r.score
-                    } else {
-                        const cat = getFileCategory(ext)
-                        if (cat === 'text') {
-                            const content = await fs.readFile(item.path, { encoding: 'utf-8' })
-                            const r = await analyzeAndScore(item.name, 'file', content.slice(0, 300), settings.importanceRules, fastModel)
-                            summary = r.summary; importance = r.score
-                        } else { summary = `${cat}: ${item.name}`; importance = cat === 'binary' ? 30 : 40 }
+                    const facts: ItemFacts = {
+                        name: item.name, kind: item.type, path: item.path, size: item.size,
+                        createdAt: item.createdAt, modifiedAt: item.modifiedAt,
                     }
-                } catch { summary = 'Failed' }
+                    if (item.type === 'directory') {
+                        facts.children = item.children.map(c => ({ name: c.name, type: c.type, size: c.size }))
+                    } else {
+                        facts.category = getFileCategory(ext)
+                        if (facts.category === 'text') facts.contentExcerpt = await readExcerpt(item.path)
+                    }
+                    // Judged with the file-importance skill, using the model chosen in Settings
+                    const judgment = await judgeItem(facts, settings.importanceRules, settings.llmModel)
+                    summary = judgment.summary; importance = judgment.score
+                } catch (e) {
+                    // A failed judgment is reported, not cached, so the next scan tries again
+                    failed++
+                    if (!firstError) firstError = e instanceof Error ? e.message : String(e)
+                    completed++
+                    win?.webContents.send('ghost:scanProgress', { current: completed, total: totalItems, currentFile: `✗ ${item.name}`, status: 'analyzing' })
+                    console.warn(`[${completed}/${totalItems}] ${item.name} failed:`, e)
+                    return null
+                }
             }
 
             completed++
@@ -303,13 +327,13 @@ app.whenReady().then(() => {
         // Parallel: 8 at a time for max speed
         const BATCH = 8
         for (let i = 0; i < items.length; i += BATCH) {
-            if (ghostScanCancelled) { win?.webContents.send('ghost:scanProgress', { current: completed, total: totalItems, currentFile: '', status: 'cancelled' }); return { success: false, reason: 'cancelled', results } }
+            if (ghostScanCancelled) { win?.webContents.send('ghost:scanProgress', { current: completed, total: totalItems, currentFile: '', status: 'cancelled' }); return { success: false, reason: 'cancelled', results, failed, error: firstError } }
             const batch = await Promise.all(items.slice(i, i + BATCH).map((item, j) => analyzeItem(item, i + j + 1)))
             batch.forEach(r => r && results.push(r))
         }
 
         win?.webContents.send('ghost:scanProgress', { current: totalItems, total: totalItems, currentFile: '', status: 'completed' })
-        return { success: true, results }
+        return { success: true, results, failed, error: firstError }
     })
 
     // Initialize database on app ready

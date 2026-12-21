@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build:react": "tsc && vite build",
-    "build:electron": "esbuild electron/main.ts --bundle --platform=node --outfile=dist-electron/main.js --external:electron --external:better-sqlite3 && esbuild electron/preload.ts --bundle --platform=node --outfile=dist-electron/preload.js --external:electron",
+    "build:electron": "esbuild electron/main.ts --bundle --platform=node --outfile=dist-electron/main.js --external:electron --external:better-sqlite3 --loader:.md=text && esbuild electron/preload.ts --bundle --platform=node --outfile=dist-electron/preload.js --external:electron",
     "build": "npm run build:react && npm run build:electron",
     "start": "npm run build && electron dist-electron/main.js",
     "dist": "npm run build && electron-builder --publish never",

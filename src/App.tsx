@@ -26,6 +26,12 @@ function toFileUrl(filePath: string): string {
     return encoded.startsWith('/') ? `file://${encoded}` : `file:///${encoded}`
 }
 
+interface OllamaStatus {
+    running: boolean
+    version: string | null
+    models: { name: string, size: number, vision: boolean }[]
+}
+
 interface UpdateInfo {
     currentVersion: string
     latestVersion: string | null
@@ -79,6 +85,47 @@ function App() {
     // Ghost Settings (configurable)
     const [llmModel, setLlmModel] = useState('gpt-oss:20b')
     const [vlmModel, setVlmModel] = useState('devstral-small-2:24b')
+    const [ollamaStatus, setOllamaStatus] = useState<OllamaStatus | null>(null)
+    const [loadingModels, setLoadingModels] = useState(false)
+
+    // Installed models come from the local Ollama, so the menus follow whatever is installed there
+    const refreshOllamaModels = async () => {
+        setLoadingModels(true)
+        try {
+            setOllamaStatus(await window.ipcRenderer.invoke('ollama:getStatus'))
+        } catch (e) {
+            console.error('Failed to list Ollama models:', e)
+        } finally {
+            setLoadingModels(false)
+        }
+    }
+
+    useEffect(() => {
+        if (showSettings) refreshOllamaModels()
+    }, [showSettings])
+
+    const renderModelSelect = (value: string, visionOnly: boolean, onSelect: (model: string) => void) => {
+        const installed = ollamaStatus?.models || []
+        // Only narrow to vision models when Ollama tells us which ones they are
+        const candidates = visionOnly && installed.some(m => m.vision) ? installed.filter(m => m.vision) : installed
+        const isInstalled = candidates.some(m => m.name === value)
+        return (
+            <select
+                value={value}
+                onChange={(e) => onSelect(e.target.value)}
+                className="w-full px-3 py-2 bg-black/30 border border-white/10 rounded-lg text-sm text-slate-200 focus:outline-none focus:border-purple-500/50"
+            >
+                {!isInstalled && (
+                    <option value={value}>{value}{ollamaStatus?.running ? ' (not installed)' : ''}</option>
+                )}
+                {candidates.map(m => (
+                    <option key={m.name} value={m.name}>
+                        {m.name} ({(m.size / 1024 ** 3).toFixed(1)} GB)
+                    </option>
+                ))}
+            </select>
+        )
+    }
     const [videoFrameCount, setVideoFrameCount] = useState(10)
     const [importanceRules, setImportanceRules] = useState('')
 
@@ -153,6 +200,9 @@ function App() {
 
         try {
             const result = await window.ipcRenderer.invoke('ghost:startScan', dirPath)
+            if (result.failed > 0) {
+                alert(`${result.failed} item(s) could not be analyzed and were left unscored.\n\n${result.error}\n\nCheck that Ollama is running and that the LLM model selected in Settings is installed.`)
+            }
             if (result.success && result.results) {
                 // Build importance map from results
                 const newMap = new Map<string, number>()
@@ -634,26 +684,37 @@ function App() {
                                     <div className="grid grid-cols-2 gap-3">
                                         <div>
                                             <label className="block text-xs text-slate-400 mb-1">LLM Model</label>
-                                            <input
-                                                type="text"
-                                                value={llmModel}
-                                                onChange={(e) => setLlmModel(e.target.value)}
-                                                onBlur={() => window.ipcRenderer.invoke('ghost:saveSettings', { llmModel })}
-                                                className="w-full px-3 py-2 bg-black/30 border border-white/10 rounded-lg text-sm text-slate-200 focus:outline-none focus:border-purple-500/50"
-                                                placeholder="gpt-oss:20b"
-                                            />
+                                            {renderModelSelect(llmModel, false, (model) => {
+                                                setLlmModel(model)
+                                                window.ipcRenderer.invoke('ghost:saveSettings', { llmModel: model })
+                                            })}
                                         </div>
                                         <div>
                                             <label className="block text-xs text-slate-400 mb-1">VLM Model</label>
-                                            <input
-                                                type="text"
-                                                value={vlmModel}
-                                                onChange={(e) => setVlmModel(e.target.value)}
-                                                onBlur={() => window.ipcRenderer.invoke('ghost:saveSettings', { vlmModel })}
-                                                className="w-full px-3 py-2 bg-black/30 border border-white/10 rounded-lg text-sm text-slate-200 focus:outline-none focus:border-purple-500/50"
-                                                placeholder="devstral-small-2:24b"
-                                            />
+                                            {renderModelSelect(vlmModel, true, (model) => {
+                                                setVlmModel(model)
+                                                window.ipcRenderer.invoke('ghost:saveSettings', { vlmModel: model })
+                                            })}
                                         </div>
+                                    </div>
+
+                                    <div className="flex items-center justify-between gap-3 text-xs">
+                                        <span className={ollamaStatus && !ollamaStatus.running ? 'text-amber-400' : 'text-slate-500'}>
+                                            {!ollamaStatus
+                                                ? 'Reading models from Ollama...'
+                                                : ollamaStatus.running
+                                                    ? `Ollama v${ollamaStatus.version} · ${ollamaStatus.models.length} model${ollamaStatus.models.length === 1 ? '' : 's'} installed`
+                                                    : 'Ollama is not running. Start it to list the installed models.'}
+                                        </span>
+                                        <button
+                                            onClick={refreshOllamaModels}
+                                            disabled={loadingModels}
+                                            className="flex items-center gap-1.5 px-2 py-1 hover:bg-white/10 border border-white/10 rounded-lg text-slate-400 hover:text-slate-200 transition-colors disabled:opacity-60"
+                                            title="Reload the model list from Ollama"
+                                        >
+                                            <RefreshCw className={`w-3 h-3 ${loadingModels ? 'animate-spin' : ''}`} />
+                                            Refresh
+                                        </button>
                                     </div>
 
                                     <div>

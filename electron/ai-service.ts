@@ -4,6 +4,11 @@ import fs from 'fs/promises'
 import path from 'path'
 import os from 'os'
 import ffmpeg from 'fluent-ffmpeg'
+// Bundled as text by esbuild (--loader:.md=text)
+import fileImportanceSkill from './skills/file-importance/SKILL.md'
+
+// The skill body (without its YAML front matter) is the system prompt for importance judgments
+const FILE_IMPORTANCE_SKILL = fileImportanceSkill.replace(/^---[\s\S]*?---\s*/, '').trim()
 
 const execAsync = promisify(exec)
 
@@ -19,7 +24,11 @@ export interface OllamaResponse {
 /**
  * Call Ollama LLM for text generation
  */
-export async function callOllamaLLM(prompt: string, model: string): Promise<string> {
+export async function callOllamaLLM(
+    prompt: string,
+    model: string,
+    extra: { system?: string, format?: 'json', options?: Record<string, number> } = {}
+): Promise<string> {
     try {
         const response = await fetch(`${OLLAMA_API}/generate`, {
             method: 'POST',
@@ -27,7 +36,8 @@ export async function callOllamaLLM(prompt: string, model: string): Promise<stri
             body: JSON.stringify({
                 model,
                 prompt,
-                stream: false
+                stream: false,
+                ...extra
             })
         })
 
@@ -320,10 +330,10 @@ export function getFileCategory(extension: string): 'text' | 'image' | 'video' |
 export function quickAssess(name: string, isDirectory: boolean): { skip: boolean; score?: number; summary?: string } {
     const lowerName = name.toLowerCase()
 
-    // Directories that are typically low importance
-    const lowValueDirs = ['node_modules', '.git', '__pycache__', '.cache', 'dist', 'build', '.next',
-        '.vscode', '.idea', 'venv', '.venv', 'env', '.env', 'vendor', 'coverage', '.nyc_output',
-        'tmp', 'temp', '.tmp', 'logs', 'log', '.pytest_cache', '.mypy_cache', 'target']
+    // Directories that are always regenerable. Ambiguous names (tmp, build, dist, logs, env, ...)
+    // are left to the model, which judges them by what they actually contain.
+    const lowValueDirs = ['node_modules', '__pycache__', '.cache', '.next', 'venv', '.venv',
+        '.nyc_output', '.pytest_cache', '.mypy_cache']
 
     // File patterns that are typically low importance
     const lowValuePatterns = [
@@ -385,52 +395,162 @@ export function quickAssess(name: string, isDirectory: boolean): { skip: boolean
 }
 
 /**
- * Unified analysis: get summary AND score in one LLM call
+ * Everything we know about an item, handed to the model as a fact sheet
  */
-export async function analyzeAndScore(
-    name: string,
-    typeInfo: string,
-    context: string,
-    rules: string,
-    model: string
-): Promise<{ summary: string; score: number }> {
-    // Very short prompt for speed
-    const prompt = `${typeInfo}: ${name}
-${context.slice(0, 300)}
+export interface ItemFacts {
+    name: string
+    kind: 'file' | 'directory'
+    path: string
+    size: number
+    createdAt: number
+    modifiedAt: number
+    /** Files: coarse type derived from the extension */
+    category?: string
+    /** Text files: the beginning of the file */
+    contentExcerpt?: string
+    /** Directories: immediate children */
+    children?: { name: string, type: 'file' | 'directory', size: number }[]
+}
 
-Score 0-100 based on: ${rules.slice(0, 100)}
+export interface Judgment {
+    summary: string
+    score: number
+    category: string
+}
 
-Reply ONLY:
-SUMMARY: [one sentence]
-SCORE: [number]`
+function formatSize(bytes: number): string {
+    const units = ['B', 'KB', 'MB', 'GB', 'TB']
+    let value = bytes, unit = 0
+    while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++ }
+    return `${unit === 0 ? value : value.toFixed(1)} ${units[unit]}`
+}
+
+function describeDate(timestamp: number): string {
+    const days = Math.floor((Date.now() - timestamp) / 86400000)
+    const age = days <= 0 ? 'today'
+        : days < 60 ? `${days} day${days === 1 ? '' : 's'} ago`
+            : days < 730 ? `${Math.round(days / 30)} months ago`
+                : `${(days / 365).toFixed(1)} years ago`
+    return `${new Date(timestamp).toISOString().slice(0, 10)} (${age})`
+}
+
+const MAX_EXCERPT_CHARS = 1500
+const MAX_LISTED_CHILDREN = 30
+
+function buildFactSheet(facts: ItemFacts): string {
+    const lines = [
+        `Name: ${facts.name}`,
+        `Kind: ${facts.kind}${facts.category ? ` (${facts.category})` : ''}`,
+        `Size: ${formatSize(facts.size)}`,
+        `Modified: ${describeDate(facts.modifiedAt)}`,
+        `Created: ${describeDate(facts.createdAt)}`,
+        `Located in: ${path.dirname(facts.path)}`,
+    ]
+
+    if (facts.kind === 'directory') {
+        const children = [...(facts.children || [])].sort((a, b) => b.size - a.size)
+        const listed = children.slice(0, MAX_LISTED_CHILDREN)
+            .map(c => `- ${c.name}${c.type === 'directory' ? '/' : ''} (${formatSize(c.size)})`)
+        lines.push(`Contains ${children.length} item${children.length === 1 ? '' : 's'}${children.length > listed.length ? `, largest ${listed.length} shown` : ''}:`)
+        lines.push('<listing>', ...(listed.length ? listed : ['(empty)']), '</listing>')
+    } else if (facts.contentExcerpt !== undefined) {
+        const excerpt = facts.contentExcerpt.slice(0, MAX_EXCERPT_CHARS)
+        lines.push('Beginning of the file:', '<content>', excerpt.trim() ? excerpt : '(empty)', '</content>')
+    } else {
+        lines.push('Content: not readable as text, judge from the facts above.')
+    }
+
+    return lines.join('\n')
+}
+
+/**
+ * Parse the model's JSON answer. Tolerates text around the object.
+ * Throws when no usable score is found, so a failed judgment is never mistaken for a real one.
+ */
+export function parseJudgment(response: string): Judgment {
+    let parsed: any = null
+    const candidates = [response.trim(), response.match(/\{[\s\S]*\}/)?.[0]]
+    for (const candidate of candidates) {
+        if (!candidate) continue
+        try { parsed = JSON.parse(candidate); break } catch { }
+    }
+
+    const rawScore = parsed?.score ?? response.match(/"?score"?\s*[:=]\s*"?(\d{1,3})/i)?.[1]
+    const score = Math.round(Number(rawScore))
+    if (rawScore === undefined || rawScore === null || rawScore === '' || !Number.isFinite(score) || score < 0 || score > 100) {
+        throw new Error(`No valid score in model answer: ${response.slice(0, 200)}`)
+    }
+
+    return {
+        score,
+        summary: typeof parsed?.summary === 'string' && parsed.summary.trim() ? parsed.summary.trim().slice(0, 300) : 'No summary provided.',
+        category: typeof parsed?.category === 'string' && parsed.category.trim() ? parsed.category.trim().toLowerCase() : 'unknown',
+    }
+}
+
+/**
+ * Judge one file or folder with the file-importance skill: summary, category and score in a single LLM call.
+ * Throws if the model cannot be reached or gives no usable answer.
+ */
+export async function judgeItem(facts: ItemFacts, userRules: string, model: string): Promise<Judgment> {
+    let system = FILE_IMPORTANCE_SKILL
+    if (userRules.trim()) {
+        system += `\n\n## The owner's own rules\n\nThe owner of these files added the rules below. Where they conflict with the guidance above, follow the owner's rules.\n\n${userRules.trim()}`
+    }
+
+    const prompt = `Judge this item.\n\n${buildFactSheet(facts)}`
+    const response = await callOllamaLLM(prompt, model, {
+        system,
+        format: 'json',
+        // Repeatable answers (fixed seed, no sampling), and enough context for the skill plus the fact sheet
+        options: { temperature: 0, seed: 7, num_ctx: 8192 },
+    })
+    return parseJudgment(response)
+}
+
+export interface OllamaModelInfo {
+    name: string
+    size: number
+    /** True when the model accepts images */
+    vision: boolean
+}
+
+export interface OllamaStatus {
+    running: boolean
+    version: string | null
+    models: OllamaModelInfo[]
+}
+
+/**
+ * Ollama version and the installed models that can generate text (embedding-only models are left out)
+ */
+export async function getOllamaStatus(): Promise<OllamaStatus> {
+    const getJson = async (endpoint: string, body?: unknown) => {
+        const response = await fetch(`${OLLAMA_API}/${endpoint}`, {
+            method: body ? 'POST' : 'GET',
+            headers: { 'Content-Type': 'application/json' },
+            body: body ? JSON.stringify(body) : undefined,
+            signal: AbortSignal.timeout(5000),
+        })
+        if (!response.ok) throw new Error(`Ollama API error: ${response.status}`)
+        return await response.json() as any
+    }
 
     try {
-        const response = await callOllamaLLM(prompt, model)
-
-        // Parse response
-        const lines = response.trim().split('\n')
-        let summary = ''
-        let score = 50
-
-        for (const line of lines) {
-            if (line.startsWith('SUMMARY:')) {
-                summary = line.replace('SUMMARY:', '').trim()
-            } else if (line.startsWith('SCORE:')) {
-                const scoreStr = line.replace('SCORE:', '').trim()
-                const parsed = parseInt(scoreStr, 10)
-                if (!isNaN(parsed) && parsed >= 0 && parsed <= 100) {
-                    score = parsed
-                }
-            }
+        const [version, tags] = await Promise.all([getJson('version'), getJson('tags')])
+        const models = await Promise.all((tags.models || []).map(async (m: any): Promise<OllamaModelInfo | null> => {
+            let capabilities: string[] | null = null
+            try { capabilities = (await getJson('show', { model: m.name })).capabilities || null } catch { }
+            // Older Ollama versions report no capabilities: keep the model and assume text only
+            if (capabilities && !capabilities.includes('completion')) return null
+            return { name: m.name, size: m.size || 0, vision: !!capabilities?.includes('vision') }
+        }))
+        return {
+            running: true,
+            version: version.version || null,
+            models: (models.filter(Boolean) as OllamaModelInfo[]).sort((a, b) => a.name.localeCompare(b.name)),
         }
-
-        if (!summary) {
-            summary = response.slice(0, 200)
-        }
-
-        return { summary, score }
-    } catch (error) {
-        console.error('[AI Service] analyzeAndScore failed:', error)
-        return { summary: `Failed to analyze ${name}`, score: 50 }
+    } catch {
+        return { running: false, version: null, models: [] }
     }
 }
