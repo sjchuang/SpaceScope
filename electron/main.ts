@@ -200,21 +200,43 @@ function assertInsideScannedRoot(target: unknown): string {
     return target
 }
 
+/**
+ * The tag of the newest release, or null when nothing has been published yet.
+ * The releases page redirects to the newest tag; unlike GitHub's API, that has no hourly limit
+ * per network address, so the check keeps working behind shared connections. The API is the fallback.
+ */
+async function fetchLatestTag(): Promise<string | null> {
+    try {
+        const response = await fetch(RELEASES_PAGE, {
+            redirect: 'manual',
+            headers: { 'User-Agent': 'SpaceScope' },
+            signal: AbortSignal.timeout(10000),
+        })
+        const location = response.headers.get('location') || ''
+        const match = /\/releases\/tag\/([^/?#]+)$/.exec(location)
+        if (match) return decodeURIComponent(match[1])
+        if (/\/releases\/?$/.test(location)) return null // No release published yet
+    } catch { /* fall through to the API */ }
+
+    const response = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
+        headers: { 'Accept': 'application/vnd.github+json', 'User-Agent': 'SpaceScope' },
+        signal: AbortSignal.timeout(10000),
+    })
+    if (response.status === 404) return null
+    if (!response.ok) throw new Error(`GitHub API error: ${response.status}`)
+    const release = await response.json() as { tag_name?: string }
+    return release.tag_name || null
+}
+
 async function checkForUpdate() {
     const info = { currentVersion: APP_VERSION, latestVersion: null as string | null, hasUpdate: false, error: undefined as string | undefined }
     try {
-        const response = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
-            headers: { 'Accept': 'application/vnd.github+json', 'User-Agent': 'SpaceScope' },
-            signal: AbortSignal.timeout(10000),
-        })
-        if (response.status === 404) return info // No release published yet
-        if (!response.ok) throw new Error(`GitHub API error: ${response.status}`)
-        const release = await response.json() as { tag_name?: string, html_url?: string }
-        if (!release.tag_name) return info
-        info.latestVersion = release.tag_name.replace(/^v/i, '')
-        info.hasUpdate = isNewerVersion(release.tag_name, APP_VERSION)
+        const tag = await fetchLatestTag()
+        if (!tag) return info
+        info.latestVersion = tag.replace(/^v/i, '')
+        info.hasUpdate = isNewerVersion(tag, APP_VERSION)
         // Only ever open a page of our own repository
-        if (release.html_url?.startsWith(`https://github.com/${GITHUB_REPO}/`)) latestReleaseUrl = release.html_url
+        latestReleaseUrl = `https://github.com/${GITHUB_REPO}/releases/tag/${encodeURIComponent(tag)}`
     } catch (e) {
         info.error = e instanceof Error ? e.message : String(e)
     }
