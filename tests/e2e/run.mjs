@@ -14,6 +14,20 @@ const failures = []
 let passed = 0
 let shotIndex = 0
 
+// On GitHub Actions a failure is also reported as an annotation, so it shows on the run's summary page.
+function annotate(title, error) {
+    if (!process.env.GITHUB_ACTIONS) return
+    const text = String(error?.stack || error).slice(0, 3000).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A')
+    console.log(`::error title=${title.replace(/[,:]/g, ' ')}::${text}`)
+}
+for (const event of ['uncaughtException', 'unhandledRejection']) {
+    process.on(event, error => {
+        console.error(error)
+        annotate('End-to-end run stopped', error)
+        process.exit(1)
+    })
+}
+
 async function step(name, fn) {
     try {
         await fn()
@@ -21,6 +35,7 @@ async function step(name, fn) {
         console.log(`  ok   ${name}`)
     } catch (error) {
         failures.push({ name, error })
+        annotate(name, error)
         console.log(`  FAIL ${name}\n       ${String(error.message).split('\n').join('\n       ')}`)
     }
 }
