@@ -70,7 +70,7 @@ SpaceScope can ask a language model running on your own computer through [Ollama
 
 ## 📦 Installation
 
-Install the latest release with a single command. Run the same command again to update.
+Install the latest release with a single command.
 
 ### Windows
 
@@ -86,13 +86,15 @@ Prefer a regular installer? Download `SpaceScope-Setup-<version>.exe` from the [
 
 > The app is not code-signed, so Windows SmartScreen may ask for confirmation the first time you start it.
 
+**Updates install themselves on Windows.** From 0.2.2 on, SpaceScope downloads a new version in the background while you work. When it is ready, the title bar shows **Restart to update**: one click installs it and reopens the app. If you just close the app instead, the update is installed then. Versions before 0.2.2 need one last manual install.
+
 ### macOS / Linux
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/sjchuang/SpaceScope/main/install.sh | sh
 ```
 
-This builds the latest release from source into `~/.spacescope` and adds a `spacescope` launcher to `~/.local/bin` (make sure that directory is on your `PATH`). It requires **git** and **Node.js 18+**.
+This builds the latest release from source into `~/.spacescope` and adds a `spacescope` launcher to `~/.local/bin` (make sure that directory is on your `PATH`). It requires **git** and **Node.js 18+**. Run the same command again to update; the app tells you when a new version is out.
 
 ### Installer options
 

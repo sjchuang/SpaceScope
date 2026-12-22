@@ -3,7 +3,7 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 // The renderer can only reach these channels. Everything else is refused here,
 // before it gets anywhere near the main process.
 const INVOKE_CHANNELS = new Set([
-    'app:getInfo', 'app:setPreferences', 'app:checkUpdate', 'app:openReleasePage', 'app:copyText',
+    'app:getInfo', 'app:setPreferences', 'app:checkUpdate', 'app:installUpdate', 'app:openReleasePage', 'app:copyText',
     'folder:pick', 'folder:resolve', 'folder:recent', 'folder:forgetRecent', 'folder:close',
     'scan:start', 'scan:cancel',
     'fs:open', 'fs:reveal', 'fs:preview', 'fs:trash',
@@ -11,7 +11,7 @@ const INVOKE_CHANNELS = new Set([
     'ghost:getSettings', 'ghost:saveSettings', 'ghost:getAnalyses', 'ghost:startScan', 'ghost:cancelScan', 'ghost:clearCache',
 ])
 
-const EVENT_CHANNELS = new Set(['scan:progress', 'ghost:progress'])
+const EVENT_CHANNELS = new Set(['scan:progress', 'ghost:progress', 'update:state'])
 
 contextBridge.exposeInMainWorld('spacescope', {
     invoke(channel: string, ...args: unknown[]) {

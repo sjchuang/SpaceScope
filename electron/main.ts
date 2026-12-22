@@ -10,6 +10,7 @@ import {
     clearAllAnalyses, getSettings, saveSettings, type GhostSettings, type FileAnalysis,
 } from './database'
 import { getFileCategory, quickAssess, judgeItem, describeImage, getOllamaStatus, type ItemFacts } from './ai-service'
+import { createUpdater, type Updater, type UpdateProgress } from './updater'
 import { isNewerVersion, isInsidePath, mapWithConcurrency, looksBinary } from './util'
 // Bundled by esbuild, so the version is correct even when run as `electron dist-electron/main.js`
 import { version as APP_VERSION } from '../package.json'
@@ -27,6 +28,7 @@ const DIST = path.join(__dirname, '../dist')
 
 let win: BrowserWindow | null = null
 let latestReleaseUrl = RELEASES_PAGE
+let updater: Updater | null = null
 /** Folder of the last completed scan. File operations are only allowed inside it. */
 let scannedRoot: string | null = null
 let activeScan: { cancelled: boolean } | null = null
@@ -228,8 +230,33 @@ async function fetchLatestTag(): Promise<string | null> {
     return release.tag_name || null
 }
 
-async function checkForUpdate() {
-    const info = { currentVersion: APP_VERSION, latestVersion: null as string | null, hasUpdate: false, error: undefined as string | undefined }
+interface UpdateInfo {
+    currentVersion: string
+    latestVersion: string | null
+    hasUpdate: boolean
+    /** True when the app can install the update itself; otherwise it can only show the download page */
+    inApp: boolean
+    stage: UpdateProgress['stage']
+    percent: number
+    error?: string
+}
+
+function describeUpdate(progress: UpdateProgress): UpdateInfo {
+    return {
+        currentVersion: APP_VERSION,
+        latestVersion: progress.latestVersion,
+        hasUpdate: !!progress.latestVersion && isNewerVersion(progress.latestVersion, APP_VERSION),
+        inApp: true,
+        stage: progress.stage,
+        percent: progress.percent,
+        error: progress.error,
+    }
+}
+
+async function checkForUpdate(): Promise<UpdateInfo> {
+    if (updater?.supported) return describeUpdate(await updater.check())
+
+    const info: UpdateInfo = { currentVersion: APP_VERSION, latestVersion: null, hasUpdate: false, inApp: false, stage: 'none', percent: 0 }
     try {
         const tag = await fetchLatestTag()
         if (!tag) return info
@@ -410,6 +437,7 @@ function registerIpcHandlers(): void {
     })
 
     ipcMain.handle('app:checkUpdate', () => checkForUpdate())
+    ipcMain.handle('app:installUpdate', () => updater?.install() ?? false)
     ipcMain.handle('app:openReleasePage', () => shell.openExternal(latestReleaseUrl))
     ipcMain.handle('app:copyText', (_, text: string) => clipboard.writeText(String(text)))
 
@@ -600,6 +628,7 @@ if (!app.requestSingleInstanceLock()) {
             return
         }
 
+        updater = createUpdater(progress => send('update:state', describeUpdate(progress)), logError)
         registerIpcHandlers()
         createWindow()
     })

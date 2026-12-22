@@ -1,12 +1,12 @@
 {
   "name": "spacescope",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "SpaceScope - disk usage visualizer with local AI cleanup suggestions",
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "vite",
     "build:react": "tsc && vite build",
-    "build:electron": "esbuild electron/main.ts --bundle --platform=node --external:electron --external:better-sqlite3 --loader:.md=text --outfile=dist-electron/main.js && esbuild electron/preload.ts --bundle --platform=node --external:electron --outfile=dist-electron/preload.js",
+    "build:electron": "esbuild electron/main.ts --bundle --platform=node --external:electron --external:better-sqlite3 --external:electron-updater --loader:.md=text --outfile=dist-electron/main.js && esbuild electron/preload.ts --bundle --platform=node --external:electron --outfile=dist-electron/preload.js",
     "build": "npm run build:react && npm run build:electron",
     "start": "npm run build && electron .",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.electron.json",
@@ -19,7 +19,8 @@
   "author": "sjchuang",
   "license": "MIT",
   "dependencies": {
-    "better-sqlite3": "^11.10.0"
+    "better-sqlite3": "^11.10.0",
+    "electron-updater": "^6.3.9"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.13",
@@ -49,6 +50,13 @@
   },
   "build": {
     "appId": "com.sjchuang.spacescope",
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "sjchuang",
+        "repo": "SpaceScope"
+      }
+    ],
     "productName": "SpaceScope",
     "directories": {
       "output": "release",

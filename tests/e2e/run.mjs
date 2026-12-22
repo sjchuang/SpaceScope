@@ -419,6 +419,36 @@ console.log('\nSmall window')
     removeDir(small)
 }
 
+// -------------------------------------------------------------------------------------------
+console.log('\nUpdating from inside the app')
+// -------------------------------------------------------------------------------------------
+{
+    // The updater is replaced by a stand-in that "finds" and "downloads" version 9.9.9
+    const { app, page, problems } = await launchApp({ env: { ...env, SPACESCOPE_E2E_UPDATE: '9.9.9' } })
+    const control = page.locator(tid('update-control')).first()
+
+    await step('a new version downloads in the background and shows its progress', async () => {
+        await page.waitForSelector(`${tid('update-control')}[data-stage="downloading"]`)
+        assert.match(await control.textContent(), /Downloading v9\.9\.9 · \d+%/)
+        await shot(page, 'update-downloading')
+    })
+
+    await step('once downloaded, one click installs it and the app closes for the installer', async () => {
+        await page.waitForSelector(`${tid('update-control')}[data-stage="ready"]`)
+        assert.equal(await control.textContent(), 'Restart to update to v9.9.9')
+        await page.click(tid('open-settings'))
+        assert.equal(await page.locator(`${tid('settings')} ${tid('update-control')}`).textContent(), 'Restart to update to v9.9.9')
+        await shot(page, 'update-ready')
+        await page.keyboard.press('Escape')
+        const child = app.process()
+        const exited = new Promise(resolve => child.once('exit', resolve))
+        await control.click()
+        await page.waitForSelector(`${tid('update-control')}[data-stage="installing"]`).catch(() => { /* already gone */ })
+        await Promise.race([exited, new Promise((_, reject) => setTimeout(() => reject(new Error('the app did not quit to install')), 10000))])
+        assert.deepEqual(problems, [])
+    })
+}
+
 removeDir(userData)
 removeDir(trashDir)
 

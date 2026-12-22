@@ -19,6 +19,8 @@ export const api = {
     getInfo: (): Promise<AppInfo> => invoke('app:getInfo'),
     setPreferences: (changes: Partial<Preferences>): Promise<Preferences> => invoke('app:setPreferences', changes),
     checkUpdate: (): Promise<UpdateInfo> => invoke('app:checkUpdate'),
+    installUpdate: (): Promise<boolean> => invoke('app:installUpdate'),
+    onUpdateState: (listener: (update: UpdateInfo) => void) => window.spacescope.on('update:state', listener),
     openReleasePage: (): Promise<void> => invoke('app:openReleasePage'),
     copyText: (text: string): Promise<void> => invoke('app:copyText', text),
 

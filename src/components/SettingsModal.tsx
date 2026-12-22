@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
-import { Settings, RefreshCw, Download, Sparkles, Languages, Info } from 'lucide-react'
+import { Settings, RefreshCw, Sparkles, Languages, Info } from 'lucide-react'
 import type { GhostSettings, OllamaStatus, Preferences, UpdateInfo } from '../types'
 import { api } from '../api'
 import { useT } from '../i18n'
 import { Modal, Toggle, useToast } from './ui'
+import { UpdateControl } from './UpdateControl'
 
 interface SettingsModalProps {
     version: string
@@ -85,9 +86,7 @@ export function SettingsModal(props: SettingsModalProps) {
                         <Info className="w-3.5 h-3.5" />SpaceScope v{version}
                     </span>
                     {update?.hasUpdate ? (
-                        <button onClick={() => api.openReleasePage()} className="primary-button !bg-emerald-600 hover:!bg-emerald-500 text-xs px-3 py-1.5">
-                            <Download className="w-3.5 h-3.5" />{t('update.download', { version: update.latestVersion || '' })}
-                        </button>
+                        <UpdateControl update={update} variant="button" onRetry={onCheckUpdate} />
                     ) : (
                         <button onClick={onCheckUpdate} disabled={checkingUpdate} className="secondary-button text-xs px-3 py-1.5" data-testid="check-update">
                             <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />

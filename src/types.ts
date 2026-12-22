@@ -71,6 +71,11 @@ export interface UpdateInfo {
     currentVersion: string
     latestVersion: string | null
     hasUpdate: boolean
+    /** True when the app can install the update itself; otherwise it can only show the download page */
+    inApp: boolean
+    stage: 'none' | 'downloading' | 'ready' | 'installing'
+    /** 0-100 while downloading */
+    percent: number
     error?: string
 }
 

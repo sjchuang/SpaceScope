@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Settings, Download, RefreshCw, FolderOpen, Home, ChevronRight, Palette, Trash2, AlertTriangle } from 'lucide-react'
+import { Settings, RefreshCw, FolderOpen, Home, ChevronRight, Palette, Trash2, AlertTriangle } from 'lucide-react'
 import type { Analysis, AppInfo, GhostProgress, Language, OllamaStatus, Preferences, ScanProgress, ScanStats, TreeNode, UpdateInfo } from './types'
 import { api } from './api'
 import { I18nProvider, resolveLanguage, useT, useLocale } from './i18n'
@@ -9,6 +9,7 @@ import { Sunburst } from './components/Sunburst'
 import { Welcome, ScanOverlay } from './components/Welcome'
 import { DetailsPanel } from './components/DetailsPanel'
 import { SettingsModal } from './components/SettingsModal'
+import { UpdateControl } from './components/UpdateControl'
 import { GhostProgressModal, GhostResultsModal } from './components/GhostModals'
 import { Modal, ToastProvider, useToast } from './components/ui'
 import iconUrl from '../assets/icon.svg'
@@ -100,7 +101,11 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
         checkUpdate()
         const stopScan = api.onScanProgress(setScanProgress)
         const stopGhost = api.onGhostProgress(setGhostProgress)
-        return () => { stopScan(); stopGhost() }
+        // The main process reports how the download of a new version is going
+        const stopUpdate = api.onUpdateState(setUpdate)
+        // The app may stay open for days: keep looking for new versions
+        const recheck = setInterval(checkUpdate, 6 * 60 * 60 * 1000)
+        return () => { stopScan(); stopGhost(); stopUpdate(); clearInterval(recheck) }
     }, [])
 
     // Until the user decides, AI analysis is offered exactly when Ollama is there to do it
@@ -371,17 +376,7 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
                     <span className="text-[13px] font-semibold text-slate-300 tracking-wide">SpaceScope</span>
                 </div>
                 <div className="no-drag flex items-center gap-1.5">
-                    {update?.hasUpdate && (
-                        <button
-                            onClick={() => api.openReleasePage()}
-                            className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-xs font-medium transition-colors"
-                            title={t('update.tooltip', { latest: update.latestVersion || '', current: update.currentVersion })}
-                            data-testid="update-badge"
-                        >
-                            <Download className="w-3.5 h-3.5" />
-                            {t('update.available', { version: update.latestVersion || '' })}
-                        </button>
-                    )}
+                    {update?.hasUpdate && <UpdateControl update={update} variant="pill" onRetry={checkUpdate} />}
                     <button onClick={() => setShowSettings(true)} className="icon-button" title={t('settings.title')} data-testid="open-settings">
                         <Settings className="w-4 h-4" />
                     </button>
