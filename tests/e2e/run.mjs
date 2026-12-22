@@ -393,6 +393,32 @@ console.log('\nWhen the AI side misbehaves')
     removeDir(second)
 }
 
+// -------------------------------------------------------------------------------------------
+console.log('\nSmall window')
+// -------------------------------------------------------------------------------------------
+{
+    const small = createFixture()
+    const { app, page } = await launchApp({ pick: small, env: { ...env, SPACESCOPE_E2E_SIZE: '1024x720' } })
+
+    await step('double-clicking any visible row opens it, even when the window is short', async () => {
+        await page.click(tid('pick-folder'))
+        await waitForExplore(page)
+        const before = await page.locator(tid('item-list')).boundingBox()
+        await row(page, 'documents').click()
+        const after = await page.locator(tid('item-list')).boundingBox()
+        assert.deepEqual(after, before, 'selecting an item must not resize the list')
+        for (const name of ['cache', 'delete-this-folder', 'nested']) {
+            await row(page, name).dblclick()
+            await page.waitForFunction(sel => document.querySelectorAll(sel).length === 2, `${tid('breadcrumbs')} button`, { timeout: 5000 })
+                .catch(() => { throw new Error(`double-click did not open "${name}"`) })
+            await page.locator(`${tid('breadcrumbs')} button`).first().click()
+        }
+        await shot(page, 'small-window')
+        assert.equal(await closeApp(app, page), 'clean')
+    })
+    removeDir(small)
+}
+
 removeDir(userData)
 removeDir(trashDir)
 

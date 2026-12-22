@@ -65,6 +65,9 @@ interface WindowState { x?: number, y?: number, width: number, height: number, m
 
 function loadWindowState(): WindowState {
     const fallback: WindowState = { width: 1280, height: 820, maximized: false }
+    // Tests ask for an exact size, to check the layout in a small window
+    const forced = /^(\d+)x(\d+)$/.exec(process.env.SPACESCOPE_E2E_SIZE || '')
+    if (forced) return { width: Number(forced[1]), height: Number(forced[2]), maximized: false }
     const saved = getAppValue<WindowState | null>('windowState', null)
     if (!saved || !Number.isFinite(saved.width) || !Number.isFinite(saved.height)) return fallback
     // Only restore a position that is still on a connected display

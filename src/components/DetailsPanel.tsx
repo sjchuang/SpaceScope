@@ -150,8 +150,9 @@ export function DetailsPanel(props: DetailsPanelProps) {
                     </button>
                 )}
             </div>
-            {/* Below the list, so selecting something never moves the rows under the pointer */}
-            <div className="shrink-0 max-h-[62%] overflow-y-auto border-t border-white/5 bg-[#0d1322]">
+            {/* Below the list and always the same height: if it grew with the selection, the rows
+                would move away from under the pointer and the second click of a double-click would miss. */}
+            <div className="shrink-0 h-[min(54%,420px)] overflow-y-auto border-t border-white/5 bg-[#0d1322]">
             <div className="p-5">
                 <div className="flex items-start gap-3">
                     {selected && parent && (
