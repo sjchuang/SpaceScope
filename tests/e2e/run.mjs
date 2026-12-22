@@ -128,7 +128,8 @@ console.log('\nFirst launch, scanning and browsing')
     await step('a crowded folder is paged, and its smallest files are merged into one row', async () => {
         await row(page, 'cache').dblclick()
         await page.waitForFunction(sel => document.querySelector(sel)?.textContent?.includes('620 files'), tid('details'))
-        assert.equal(await page.locator(tid('item-row')).count(), 200)
+        // The first click of the double-click already shows the folder's details, so wait for the list itself.
+        await page.waitForFunction(sel => document.querySelectorAll(sel).length === 200, tid('item-row'))
         await page.getByText(/Show \d+ more/).click()
         await page.getByText(/Show \d+ more/).click()
         assert.equal(await page.locator(tid('item-row')).count(), 501)
