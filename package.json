@@ -1,6 +1,6 @@
 {
   "name": "spacescope",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "SpaceScope - disk usage visualizer with local AI cleanup suggestions",
   "main": "dist-electron/main.js",
   "scripts": {
