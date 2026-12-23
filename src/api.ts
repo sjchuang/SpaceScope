@@ -2,6 +2,7 @@ import type {
     AppInfo, Preferences, UpdateInfo, ScanResponse, ScanProgress, PreviewResult, TrashResult,
     OllamaStatus, GhostSettings, Analysis, GhostScanResponse, GhostProgress,
 } from './types'
+import { unpackTree } from './lib/treeCodec'
 
 declare global {
     interface Window {
@@ -30,7 +31,11 @@ export const api = {
     forgetRecent: (path: string): Promise<string[]> => invoke('folder:forgetRecent', path),
     closeFolder: (): Promise<void> => invoke('folder:close'),
 
-    startScan: (path: string): Promise<ScanResponse> => invoke('scan:start', path),
+    startScan: async (path: string): Promise<ScanResponse> => {
+        const response = await invoke('scan:start', path)
+        // The tree arrives packed (see treeCodec)
+        return response.ok ? { ok: true, root: unpackTree(response.tree), stats: response.stats } : response
+    },
     cancelScan: (): Promise<void> => invoke('scan:cancel'),
     onScanProgress: (listener: (progress: ScanProgress) => void) => window.spacescope.on('scan:progress', listener),
 

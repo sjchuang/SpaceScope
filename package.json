@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build:react": "tsc && vite build",
-    "build:electron": "esbuild electron/main.ts --bundle --platform=node --external:electron --external:better-sqlite3 --external:electron-updater --loader:.md=text --outfile=dist-electron/main.js && esbuild electron/preload.ts --bundle --platform=node --external:electron --outfile=dist-electron/preload.js",
+    "build:electron": "esbuild electron/main.ts --bundle --platform=node --external:electron --external:better-sqlite3 --external:electron-updater --loader:.md=text --outfile=dist-electron/main.js && esbuild electron/preload.ts --bundle --platform=node --external:electron --outfile=dist-electron/preload.js && node scripts/build-native.mjs",
     "build": "npm run build:react && npm run build:electron",
     "start": "npm run build && electron .",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.electron.json",
@@ -65,6 +65,7 @@
     "files": [
       "dist/**/*",
       "dist-electron/**/*",
+      "!dist-electron/*.exe",
       "assets/icon.png",
       "package.json"
     ],
@@ -87,7 +88,13 @@
           ]
         }
       ],
-      "icon": "assets/icon.ico"
+      "icon": "assets/icon.ico",
+      "extraResources": [
+        {
+          "from": "dist-electron/spacescope-scan.exe",
+          "to": "spacescope-scan.exe"
+        }
+      ]
     },
     "mac": {
       "icon": "assets/icon.png"

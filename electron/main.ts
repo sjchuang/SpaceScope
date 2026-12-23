@@ -2,8 +2,10 @@ import { app, BrowserWindow, ipcMain, shell, dialog, Menu, clipboard, screen } f
 import { execFile } from 'child_process'
 import path from 'path'
 import fs from 'fs/promises'
-import { appendFileSync, mkdirSync } from 'fs'
-import { scanDirectory, ScanCancelledError, type ScanNode, type DirectoryNode } from './scanner'
+import { appendFileSync, mkdirSync, existsSync } from 'fs'
+import { ScanCancelledError, type ScanNode, type DirectoryNode } from './scanner'
+import { scanFolder } from './scanner-native'
+import { packTree } from '../src/lib/treeCodec'
 import {
     configureDatabase, initDatabase, closeDatabase, getAppValue, setAppValue,
     getFileAnalysisByModifiedAt, upsertFileAnalysis, getAllAnalysesForDirectory, deleteAnalysesUnder,
@@ -155,6 +157,15 @@ function send(channel: string, payload: unknown): void {
 // ---------------------------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------------------------
+
+/** The fast native scanner, where this build has one (Windows) */
+function scanHelperPath(): string | null {
+    if (process.platform !== 'win32') return null
+    const helper = app.isPackaged
+        ? path.join(process.resourcesPath, 'spacescope-scan.exe')
+        : path.join(__dirname, 'spacescope-scan.exe')
+    return existsSync(helper) ? helper : null
+}
 
 async function isDirectory(target: string): Promise<boolean> {
     try {
@@ -314,7 +325,7 @@ async function runGhostScan(dirPath: string, language: 'English' | 'Traditional 
         progress(0, 0, '', 'preparing')
         let root: DirectoryNode
         try {
-            root = (await scanDirectory(dirPath, { signal })).root
+            root = (await scanFolder(dirPath, { helperPath: scanHelperPath(), signal })).root
         } catch (e) {
             if (e instanceof ScanCancelledError) return { ok: true, results: [], failed: 0, error: '', cancelled: true }
             throw e
@@ -486,14 +497,16 @@ function registerIpcHandlers(): void {
             if (typeof target !== 'string' || !(await isDirectory(target))) {
                 return { ok: false, reason: 'not-found' }
             }
-            const result = await scanDirectory(target, {
+            const result = await scanFolder(target, {
+                helperPath: scanHelperPath(),
                 signal,
                 onProgress: (progress) => send('scan:progress', progress),
             })
             scannedRoot = result.root.path
             rememberFolder(result.root.path)
             setAppValue('folderOpen', true)
-            return { ok: true, root: result.root, stats: result.stats }
+            // Packed: a tree of a million plain objects takes many seconds to cross to the window
+            return { ok: true, tree: packTree(result.root, path.sep), stats: result.stats }
         } catch (e) {
             if (e instanceof ScanCancelledError) return { ok: false, reason: 'cancelled' }
             logError('scan', e)
