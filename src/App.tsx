@@ -473,6 +473,7 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
                     open={showExpert}
                     onOpenChange={setShowExpert}
                     scan={tree && viewRoot && view !== 'welcome' ? { root: tree.root, stats: tree.stats, viewRoot, selected } : null}
+                    scanning={view === 'scanning' ? scanPath : null}
                     analyses={analyses}
                     platform={info.platform}
                     language={language}

@@ -660,6 +660,25 @@ console.log('\nAsking the data management expert')
         assert.equal(await crumbs(page), 2)
         assert.deepEqual((await rowNames(page)).sort(), ['picture.png', 'video.dat'])
         await shot(page, 'expert-navigated')
+    })
+
+    await step('when what is on screen changes, the next question says so to the model', async () => {
+        const done = `${tid('expert-answer')}[data-status="done"]`
+        const count = await page.locator(done).count()
+        await page.fill(tid('expert-input'), 'What about this folder?')
+        await page.keyboard.press('Enter')
+        await page.waitForFunction(([sel, n]) => document.querySelectorAll(sel).length === n, [done, count + 1], { timeout: 15000 })
+        const sent = chatCalls().pop().messages.filter(m => m.role === 'user').pop().content
+        assert.match(sent, /^\[SpaceScope: what is on screen has changed since the last message\. The folder open now is .*fixture.*The user is looking inside .*media\./)
+        assert.match(sent, /What about this folder\?$/)
+        // The note is for the model: the user sees their own words only
+        assert.equal((await page.locator(tid('expert-question')).last().textContent()).trim(), 'What about this folder?')
+
+        // Nothing changed before the next question, so nothing is added to it
+        await page.fill(tid('expert-input'), 'And its files?')
+        await page.keyboard.press('Enter')
+        await page.waitForFunction(([sel, n]) => document.querySelectorAll(sel).length === n, [done, count + 2], { timeout: 15000 })
+        assert.equal(chatCalls().pop().messages.filter(m => m.role === 'user').pop().content, 'And its files?')
         await page.locator(`${tid('breadcrumbs')} button`).first().click()
     })
 
@@ -672,7 +691,7 @@ console.log('\nAsking the data management expert')
         assert.match(await dialog.textContent(), /delete-this-folder/)
         await shot(page, 'expert-delete-confirm')
         await dialog.getByRole('button', { name: 'Cancel' }).click()
-        await page.waitForFunction(sel => document.querySelectorAll(sel).length === 2, `${tid('expert-answer')}[data-status="done"]`, { timeout: 15000 })
+        await page.waitForFunction(sel => document.querySelectorAll(sel).length === 4, `${tid('expert-answer')}[data-status="done"]`, { timeout: 15000 })
         assert.match(await answer.textContent(), /chose not to delete\. Nothing was changed/)
         assert.ok(fs.existsSync(path.join(folder, 'delete-me.bin')))
         assert.ok(fs.existsSync(path.join(folder, 'delete-this-folder')))
@@ -682,7 +701,7 @@ console.log('\nAsking the data management expert')
         await page.fill(tid('expert-input'), 'Delete the leftovers')
         await page.keyboard.press('Enter')
         await page.click(tid('confirm-trash-button'))
-        await page.waitForFunction(sel => document.querySelectorAll(sel).length === 3, `${tid('expert-answer')}[data-status="done"]`, { timeout: 15000 })
+        await page.waitForFunction(sel => document.querySelectorAll(sel).length === 5, `${tid('expert-answer')}[data-status="done"]`, { timeout: 15000 })
         assert.match(await answer.textContent(), /The user confirmed\. 2 items were moved to the Recycle Bin, freeing 1\.50 MB/)
         assert.ok(!fs.existsSync(path.join(folder, 'delete-me.bin')))
         assert.ok(!fs.existsSync(path.join(folder, 'delete-this-folder')))

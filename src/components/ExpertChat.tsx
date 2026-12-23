@@ -25,6 +25,8 @@ interface ExpertChatProps {
     onOpenChange: (open: boolean) => void
     /** The folder that is open, if any: without one the expert can still talk and read attachments */
     scan: ExpertScan | null
+    /** The folder being scanned right now, if a scan is under way: what `scan` holds is then the previous folder */
+    scanning: string | null
     analyses: Map<string, Analysis>
     platform: string
     language: Language
@@ -81,8 +83,17 @@ function AttachmentIcon({ kind, className }: { kind: AttachmentChip['kind'], cla
     return <FileText className={`${className} text-sky-300`} />
 }
 
+/** Said to the model when what is on screen is no longer what it was at the last question */
+function placeNote(root: string, viewing: string, selected: string): string {
+    const parts = [`[SpaceScope: what is on screen has changed since the last message. The folder open now is ${root}.`]
+    if (viewing !== root) parts.push(`The user is looking inside ${viewing}.`)
+    if (selected) parts.push(`The user has selected ${selected}.`)
+    parts.push('"This folder", "here", "it" and similar words in the question below mean what is on screen now, not a folder discussed earlier. Earlier findings are about other places: look at this one with the tools before answering.]')
+    return parts.join(' ')
+}
+
 export function ExpertChat(props: ExpertChatProps) {
-    const { open, onOpenChange, scan, analyses, platform, language, treeVersion, settingsVersion, ollama, pulls, onReveal, actions, onOpenSettings } = props
+    const { open, onOpenChange, scan, scanning, analyses, platform, language, treeVersion, settingsVersion, ollama, pulls, onReveal, actions, onOpenSettings } = props
     const t = useT()
     const locale = useLocale()
 
@@ -110,6 +121,8 @@ export function ExpertChat(props: ExpertChatProps) {
     const listRef = useRef<HTMLDivElement>(null)
     const inputRef = useRef<HTMLTextAreaElement>(null)
     const stickToBottom = useRef(true)
+    // What the model was last told is on screen; null when that is not known (a conversation opened from the list)
+    const toldPlace = useRef<string | null>(null)
 
     const setEntries = useCallback((change: (entries: Entry[]) => Entry[]) => {
         entriesRef.current = change(entriesRef.current)
@@ -191,6 +204,7 @@ export function ExpertChat(props: ExpertChatProps) {
     const startOver = useCallback(() => {
         if (busy) stop()
         history.current = []
+        toldPlace.current = null
         conversationRef.current = null
         toolsWork.current = true
         setConversation(null)
@@ -209,6 +223,7 @@ export function ExpertChat(props: ExpertChatProps) {
         const shown = (Array.isArray(stored.entries) ? stored.entries : [])
             .map(entry => entry.status === 'writing' ? { ...entry, status: 'stopped' as const, thinking: false } : entry)
         history.current = Array.isArray(stored.history) ? stored.history : []
+        toldPlace.current = null
         nextId.current = shown.reduce((max, entry) => Math.max(max, entry.id), 0) + 1
         conversationRef.current = { id: saved.id, title: saved.title }
         toolsWork.current = true
@@ -323,7 +338,19 @@ export function ExpertChat(props: ExpertChatProps) {
                 }
             }
             const images = modelInfo?.vision ? pictures.map(p => p.image!) : []
-            history.current.push({ role: 'user', content: composeMessage(text, attached, imageNotes), ...(images.length ? { images } : {}) })
+            // The folder on screen can change in the middle of a conversation. The model reads the
+            // conversation before anything else, so the change has to be said there, next to the question.
+            const current = scanning ? null : latestEnv.current
+            const place = scanning ? `scanning ${scanning}`
+                : current && scan ? [current.root.path, scan.viewRoot.path, scan.selected?.path || ''].join('\n')
+                    : ''
+            const moved = history.current.length > 0 && toldPlace.current !== place
+            toldPlace.current = place
+            const note = !moved ? ''
+                : scanning ? `[SpaceScope: the user is now opening another folder, ${scanning}. Its scan has not finished, so nothing in it can be looked up yet. "This folder" means that one, not a folder discussed earlier.]`
+                    : current && scan ? placeNote(current.root.path, scan.viewRoot.path, scan.selected && !scan.selected.aggregate ? scan.selected.path : '')
+                        : '[SpaceScope: the user has closed the folder. No folder is open now.]'
+            history.current.push({ role: 'user', content: (note ? `${note}\n\n` : '') + composeMessage(text, attached, imageNotes), ...(images.length ? { images } : {}) })
             asked = true
             if (stopped.current) {
                 patchLast(entry => ({ ...entry, status: 'stopped', thinking: false }))
@@ -331,8 +358,13 @@ export function ExpertChat(props: ExpertChatProps) {
                 return
             }
 
-            const current = latestEnv.current
-            const context = current && scan
+            const context = scanning
+                ? [
+                    `Today is ${new Date().toISOString().slice(0, 10)}. The computer runs ${platform === 'win32' ? 'Windows' : platform === 'darwin' ? 'macOS' : 'Linux'}.`,
+                    `SpaceScope is scanning ${scanning} right now. Until the scan finishes there is nothing to look at and you have no tools.`,
+                    'Say so in one or two sentences and ask the user to ask again when the scan is done. Do not answer about a folder that was open earlier as if it were this one.',
+                ].join('\n')
+                : current && scan
                 ? describeScan({ env: { ...current, now: Date.now() }, platform, skipped: scan.stats.skipped, folders: scan.stats.dirs, viewRoot: scan.viewRoot, selected: scan.selected })
                 : [
                     `Today is ${new Date().toISOString().slice(0, 10)}. The computer runs ${platform === 'win32' ? 'Windows' : platform === 'darwin' ? 'macOS' : 'Linux'}.`,
@@ -342,7 +374,7 @@ export function ExpertChat(props: ExpertChatProps) {
 
             for (let round = 0; round <= MAX_ROUNDS; round++) {
                 // After the last round of lookups the model has to answer with what it has
-                const tools = latestEnv.current && toolsWork.current && round < MAX_ROUNDS ? EXPERT_TOOLS : []
+                const tools = !scanning && latestEnv.current && toolsWork.current && round < MAX_ROUNDS ? EXPERT_TOOLS : []
                 const reply = await api.askExpert({ messages: history.current, tools: tools as unknown as unknown[], context, language })
 
                 if (!reply.ok) {
@@ -408,7 +440,7 @@ export function ExpertChat(props: ExpertChatProps) {
             await persist()
             setTimeout(() => inputRef.current?.focus(), 0)
         }
-    }, [attachments, busy, reading, modelInfo, scan, platform, language, patchLast, persist, setEntries, t])
+    }, [attachments, busy, reading, modelInfo, scan, scanning, platform, language, patchLast, persist, setEntries, t])
 
     const chooseModel = async (name: string) => {
         setModelSetting(name)
