@@ -3,6 +3,7 @@
 // to move items to the Recycle Bin, which always goes through the app's own confirmation.
 import type { Analysis, TreeNode } from '../types'
 import { formatBytes } from './format'
+import { riskOf } from './deletionRisk'
 
 export interface ToolEnvironment {
     /** The folder that was scanned */
@@ -35,6 +36,8 @@ export interface ExpertActions {
     trash: (nodes: TreeNode[]) => Promise<TrashOutcome>
     /** Colour the chart by folder or by AI importance score; false when there are no scores yet */
     colorBy: (mode: 'folder' | 'importance') => boolean
+    /** Open the system's Recycle Bin / Trash window; emptying it stays with the user */
+    openRecycleBin?: () => Promise<boolean>
 }
 
 const optionalPath = { type: 'string', description: 'Full path of a folder inside the scan, written with forward slashes (C:/Users/me). Leave out for the whole scanned folder.' }
@@ -147,12 +150,20 @@ export const EXPERT_TOOLS = [
         type: 'function',
         function: {
             name: 'move_to_recycle_bin',
-            description: 'Delete files or folders for the user by moving them to the Recycle Bin / Trash. The app shows the user a confirmation with the list first, and nothing is deleted unless they agree. Only call this when the user has asked to delete these items.',
+            description: 'Delete files or folders for the user by moving them to the Recycle Bin / Trash. The app shows the user a confirmation with the list first, and nothing is deleted unless they agree. Only call this when the user has asked to delete these items. Items whose caution says "never delete" or "not on its own" are refused.',
             parameters: {
                 type: 'object',
                 properties: { paths: { type: 'array', items: { type: 'string' }, description: 'Full paths of the items to delete (at most 50).' } },
                 required: ['paths'],
             },
+        },
+    },
+    {
+        type: 'function',
+        function: {
+            name: 'open_recycle_bin',
+            description: 'Open the Recycle Bin / Trash window for the user, so they can look through it, restore items, or empty it themselves. Call this straight away when they ask to empty, open or check the Recycle Bin: you cannot empty it, but you can put it in front of them.',
+            parameters: { type: 'object', properties: {} },
         },
     },
     {
@@ -259,6 +270,8 @@ function describe(env: ToolEnvironment, node: TreeNode): string {
     if (node.modifiedAt) parts.push(`modified ${day(node.modifiedAt)}`)
     const score = env.analyses.get(node.path)
     if (score) parts.push(`importance ${score.importance}/100 (${score.category})`)
+    const risk = node.aggregate ? null : riskOf(node)
+    if (risk) parts.push(`caution: ${risk.note}`)
     return parts.join(' | ')
 }
 
@@ -479,21 +492,43 @@ async function moveToRecycleBin(env: ToolEnvironment, args: Record<string, unkno
         else if (node === env.root) problems.push(`${node.path} is the scanned folder itself and cannot be deleted from here`)
         else if (!nodes.includes(node)) nodes.push(node)
     }
+
+    // Some things are not the expert's to delete, whatever the conversation led to
+    const refused: string[] = []
+    const allowed = nodes.filter(node => {
+        const risk = riskOf(node)
+        if (risk?.level !== 'never' && risk?.level !== 'piece') return true
+        refused.push(`- ${node.path}: ${risk.note}`)
+        return false
+    })
+    const refusal = refused.length
+        ? `\nRefused, not deleted, and not to be offered for deletion again:\n${refused.join('\n')}\nTell the user plainly that these were left alone and why. If they still want one gone, they can delete it themselves in the app.`
+        : ''
+    if (!allowed.length && refused.length) return `Nothing was deleted and the user was not asked.${refusal}`
+    nodes.length = 0
+    nodes.push(...allowed)
     if (!nodes.length) return `Nothing was deleted: ${problems.join('; ')}.`
 
     const outcome = await env.actions.trash(nodes)
     const notes = problems.length ? ` Not found: ${problems.join('; ')}.` : ''
-    if (outcome.cancelled) return `The user was shown the list and chose not to delete. Nothing was changed.${notes}`
+    if (outcome.cancelled) return `The user was shown the list and chose not to delete. Nothing was changed.${notes}${refusal}`
     const lines: string[] = []
     if (outcome.trashed.length) {
-        lines.push(`The user confirmed. Moved to the Recycle Bin, freeing ${formatBytes(outcome.freedBytes)} from the scan (the space on disk comes back when the Recycle Bin is emptied):`)
+        lines.push(`The user confirmed. ${outcome.trashed.length} ${outcome.trashed.length === 1 ? 'item was' : 'items were'} moved to the Recycle Bin, freeing ${formatBytes(outcome.freedBytes)} from the scan (the space on disk comes back when the Recycle Bin is emptied; until then everything can be restored):`)
         for (const path of outcome.trashed) lines.push(`- ${path}`)
     }
     if (outcome.failed.length) {
         lines.push('Could not be deleted:')
         for (const failure of outcome.failed) lines.push(`- ${failure.path}: ${failure.message}`)
     }
-    return (lines.join('\n') || 'Nothing was deleted.') + notes
+    return (lines.join('\n') || 'Nothing was deleted.') + notes + refusal
+}
+
+async function openRecycleBin(env: ToolEnvironment): Promise<string> {
+    if (!env.actions?.openRecycleBin) return NO_APP
+    return await env.actions.openRecycleBin()
+        ? 'Done. The Recycle Bin window is open. Emptying it is up to the user: they choose "Empty Recycle Bin" there. Nothing was emptied.'
+        : 'The Recycle Bin window could not be opened. The user can open it from the desktop or the file manager.'
 }
 
 function colorChart(env: ToolEnvironment, args: Record<string, unknown>): string {
@@ -518,6 +553,7 @@ export async function runExpertTool(env: ToolEnvironment, name: string, args: Re
             case 'show_item': return showItem(env, args)
             case 'open_in_file_manager': return await openInFileManager(env, args)
             case 'move_to_recycle_bin': return await moveToRecycleBin(env, args)
+            case 'open_recycle_bin': return await openRecycleBin(env)
             case 'color_chart': return colorChart(env, args)
             default: return `There is no tool called "${name}".`
         }

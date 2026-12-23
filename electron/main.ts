@@ -1,5 +1,5 @@
 import { app, BrowserWindow, ipcMain, shell, dialog, Menu, clipboard, screen, nativeImage } from 'electron'
-import { execFile } from 'child_process'
+import { execFile, spawn } from 'child_process'
 import path from 'path'
 import fs from 'fs/promises'
 import { appendFileSync, mkdirSync, existsSync } from 'fs'
@@ -568,6 +568,23 @@ function registerIpcHandlers(): void {
 
     ipcMain.handle('fs:reveal', (_, target: string) => {
         shell.showItemInFolder(assertInsideScannedRoot(target))
+    })
+
+    // Opening is all the app does with the Recycle Bin: emptying it cannot be undone and stays with the user
+    ipcMain.handle('fs:openRecycleBin', async () => {
+        try {
+            if (process.env.SPACESCOPE_E2E_TRASH) return true
+            if (process.platform === 'win32') {
+                spawn('explorer.exe', ['shell:RecycleBinFolder'], { detached: true, stdio: 'ignore' }).unref()
+                return true
+            }
+            if (process.platform === 'darwin') return !(await shell.openPath(path.join(app.getPath('home'), '.Trash')))
+            await shell.openExternal('trash:///')
+            return true
+        } catch (e) {
+            logError('fs:openRecycleBin', e)
+            return false
+        }
     })
 
     ipcMain.handle('fs:preview', async (_, target: string) => {

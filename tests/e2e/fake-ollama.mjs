@@ -70,6 +70,8 @@ function chatReply(payload) {
     ]
     if (payload.tools?.length && last.role === 'user') {
         if (/go to the biggest/i.test(last.content)) return call('show_item', { path: inside('media') })
+        if (/delete the risky/i.test(last.content)) return call('move_to_recycle_bin', { paths: [inside('.venv/Lib/big.dll'), inside('.git/pack'), inside('runs/last.ckpt')] })
+        if (/empty the recycle bin/i.test(last.content)) return call('open_recycle_bin', {})
         if (/delete the leftovers/i.test(last.content)) return call('move_to_recycle_bin', { paths: [inside('delete-me.bin'), inside('delete-this-folder')] })
     }
     if (last.role === 'tool' && last.tool_name !== 'list_folder') return say(`Result: ${last.content.split('\n')[0]}`)

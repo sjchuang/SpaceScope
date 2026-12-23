@@ -6,7 +6,7 @@ const INVOKE_CHANNELS = new Set([
     'app:getInfo', 'app:setPreferences', 'app:checkUpdate', 'app:installUpdate', 'app:openReleasePage', 'app:copyText',
     'folder:pick', 'folder:resolve', 'folder:recent', 'folder:forgetRecent', 'folder:close',
     'scan:start', 'scan:cancel',
-    'fs:open', 'fs:reveal', 'fs:preview', 'fs:trash',
+    'fs:open', 'fs:reveal', 'fs:preview', 'fs:trash', 'fs:openRecycleBin',
     'ollama:getStatus', 'ollama:pull', 'ollama:cancelPull',
     'ghost:getSettings', 'ghost:saveSettings', 'ghost:getAnalyses', 'ghost:startScan', 'ghost:cancelScan', 'ghost:clearCache',
     'expert:ask', 'expert:cancel',

@@ -270,6 +270,17 @@ export function ExpertChat(props: ExpertChatProps) {
 
     // ----- Asking ---------------------------------------------------------------------------
 
+    // A turn that broke off must not leave the next question facing a tool call without a result,
+    // or a question nobody answered: models then answer the old question instead of the new one
+    const settleHistory = (answered: string) => {
+        const last = history.current[history.current.length - 1]
+        if (last?.role === 'user') history.current.pop()
+        else if (last?.role === 'tool' || (last?.role === 'assistant' && last.toolCalls?.length)) {
+            if (last.role === 'assistant') history.current.pop()
+            history.current.push({ role: 'assistant', content: answered || '(This turn was interrupted before an answer was written.)' })
+        }
+    }
+
     const ask = useCallback(async (question: string) => {
         const attached = attachments
         const text = question.trim() || (attached.length ? t('expert.ask.attached') : '')
@@ -341,8 +352,7 @@ export function ExpertChat(props: ExpertChatProps) {
                         patchLast(entry => ({ ...entry, status: 'error', thinking: false, problem: reply.reason as Entry['problem'], detail: reply.message }))
                     }
                     // Keep the conversation consistent for the next question
-                    if (answered) history.current.push({ role: 'assistant', content: answered })
-                    else history.current.pop()
+                    settleHistory(answered)
                     return
                 }
 
@@ -389,7 +399,7 @@ export function ExpertChat(props: ExpertChatProps) {
                 : { ...entry, status: 'error', thinking: false, problem: 'empty' })
         } catch (error) {
             patchLast(entry => ({ ...entry, status: 'error', thinking: false, problem: 'error', detail: String(error) }))
-            if (asked && !answered) history.current.pop()
+            if (asked) settleHistory(answered)
         } finally {
             // The reminder was for the model only: it is not part of the conversation
             if (nudgeAt >= 0 && history.current[nudgeAt]?.content === NUDGE) history.current.splice(nudgeAt, 1)

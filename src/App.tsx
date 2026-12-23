@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Settings, RefreshCw, FolderOpen, Home, ChevronRight, Palette, Trash2, AlertTriangle } from 'lucide-react'
 import type { ExpertActions, TrashOutcome } from './lib/expertTools'
+import { riskOf } from './lib/deletionRisk'
 import type { Analysis, AppInfo, GhostProgress, Language, OllamaStatus, Preferences, PullProgress, ScanProgress, ScanStats, TreeNode, UpdateInfo } from './types'
 import { api } from './api'
 import { I18nProvider, resolveLanguage, useT, useLocale } from './i18n'
@@ -379,6 +380,7 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
             trashWaiter.current = resolve
             setPendingTrash(real)
         }),
+        openRecycleBin: () => api.openRecycleBin().catch(() => false),
         colorBy: (mode) => {
             if (mode === 'importance' && analysesRef.current.size === 0) return false
             setColorByImportance(mode === 'importance')
@@ -653,11 +655,25 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
                                 : t('trash.many', { count: pendingTrash.length, size: formatBytes(pendingBytes) })}
                         </p>
                         <ul className="mt-3 max-h-40 overflow-y-auto rounded-lg bg-black/30 border border-white/5 p-3 space-y-1">
-                            {pendingTrash.slice(0, 50).map(node => (
-                                <li key={node.path} className="text-xs text-slate-300 font-mono break-all">{node.path}</li>
-                            ))}
+                            {pendingTrash.slice(0, 50).map(node => {
+                                const risk = riskOf(node)
+                                const warn = risk && risk.level !== 'regenerable'
+                                return (
+                                    <li key={node.path} className="text-xs text-slate-300 font-mono break-all" data-testid="trash-item" data-risk={risk?.level || ''}>
+                                        {node.path}
+                                        {warn && (
+                                            <span className="mt-0.5 mb-1 flex items-start gap-1 font-sans text-[11px] leading-snug text-amber-300">
+                                                <AlertTriangle className="w-3 h-3 mt-px shrink-0" />{t(`trash.risk.${risk.kind}`)}
+                                            </span>
+                                        )}
+                                    </li>
+                                )
+                            })}
                             {pendingTrash.length > 50 && <li className="text-xs text-slate-500">…</li>}
                         </ul>
+                        {pendingTrash.some(node => { const level = riskOf(node)?.level; return !!level && level !== 'regenerable' }) && (
+                            <p className="mt-3 rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-xs leading-relaxed text-amber-200" data-testid="trash-warning">{t('trash.riskSummary')}</p>
+                        )}
                         <p className="mt-3 text-xs text-slate-500">{info.platform === 'darwin' ? t('trash.noteMac') : t('trash.note')}</p>
                     </div>
                 </Modal>

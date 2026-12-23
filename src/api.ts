@@ -45,6 +45,7 @@ export const api = {
     reveal: (path: string): Promise<void> => invoke('fs:reveal', path),
     preview: (path: string): Promise<PreviewResult> => invoke('fs:preview', path),
     trash: (paths: string[]): Promise<TrashResult> => invoke('fs:trash', paths),
+    openRecycleBin: (): Promise<boolean> => invoke('fs:openRecycleBin'),
 
     ollamaStatus: (): Promise<OllamaStatus> => invoke('ollama:getStatus'),
     getGhostSettings: (): Promise<GhostSettings> => invoke('ghost:getSettings'),

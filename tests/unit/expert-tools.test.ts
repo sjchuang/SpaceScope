@@ -194,7 +194,7 @@ describe('tools that act in the app', () => {
     it('move_to_recycle_bin reports what the user decided', async () => {
         const confirmed = acting()
         const done = await confirmed.act('move_to_recycle_bin', { paths: ['C:\\Data\\Downloads\\setup.exe', 'C:\\Data\\Empty', 'C:\\Data\\ghost.bin'] })
-        expect(done).toContain('The user confirmed. Moved to the Recycle Bin, freeing 300 MB')
+        expect(done).toContain('The user confirmed. 2 items were moved to the Recycle Bin, freeing 300 MB')
         expect(done).toContain('- C:\\Data\\Downloads\\setup.exe')
         expect(done).toContain('Not found: "C:\\Data\\ghost.bin" is not in the scan')
         expect(confirmed.log).toEqual(['trash setup.exe,Empty'])
