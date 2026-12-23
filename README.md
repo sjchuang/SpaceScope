@@ -43,7 +43,7 @@ Open **Ask the expert** to have a conversation about the folder you scanned, wit
 - Ask in your own words: *What is taking up the most space? What can I safely delete? Are there duplicates? How should I organise this?*
 - The expert **looks things up in your scan** before it answers: it can list folders, find the largest or oldest files, search by name or type, add up file types, spot likely duplicates and read the start of a text file
 - Paths in its answers are **links**: click one to jump to that item in the chart
-- It can only read. Deleting stays with you, and always goes through the Recycle Bin / Trash
+- It can **work the app for you**: "go to the biggest folder", "open that in Explorer", "delete those installers". Deleting always shows the usual confirmation first and goes to the Recycle Bin / Trash, so nothing disappears without your say
 - It follows its own guide ([SKILL.md](electron/skills/data-expert/SKILL.md)), which you can read and adapt
 
 ### Everyday comfort

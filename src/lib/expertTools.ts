@@ -1,5 +1,6 @@
-// What the data management expert can look up. Every tool only reads the scan that is open in
-// the window (and, for one of them, the start of a text file): the model can inspect, not change.
+// What the data management expert can do. Most tools read the scan that is open in the window.
+// A few act in the app for the user: showing an item, opening it in the file manager, and asking
+// to move items to the Recycle Bin, which always goes through the app's own confirmation.
 import type { Analysis, TreeNode } from '../types'
 import { formatBytes } from './format'
 
@@ -13,6 +14,27 @@ export interface ToolEnvironment {
     /** Start of a text file, or null when it cannot be shown */
     readText: (path: string) => Promise<string | null>
     now: number
+    /** What the expert may do in the app. Left out where there is no app around (tests of the lookups). */
+    actions?: ExpertActions
+}
+
+export interface TrashOutcome {
+    /** The user closed the confirmation without deleting */
+    cancelled: boolean
+    trashed: string[]
+    failed: { path: string, message: string }[]
+    freedBytes: number
+}
+
+export interface ExpertActions {
+    /** Bring an item into view: a folder becomes the centre of the chart, a file is selected */
+    show: (node: TreeNode) => void
+    /** Open the system's file manager with the item highlighted */
+    reveal: (node: TreeNode) => Promise<void>
+    /** Ask the user to confirm moving the items to the Recycle Bin, and report what happened */
+    trash: (nodes: TreeNode[]) => Promise<TrashOutcome>
+    /** Colour the chart by folder or by AI importance score; false when there are no scores yet */
+    colorBy: (mode: 'folder' | 'importance') => boolean
 }
 
 const optionalPath = { type: 'string', description: 'Full path of a folder inside the scan. Leave out for the whole scanned folder.' }
@@ -103,6 +125,42 @@ export const EXPERT_TOOLS = [
             name: 'read_text_file',
             description: 'Read the beginning of a text file to find out what it is. Does not work for binary files.',
             parameters: { type: 'object', properties: { path: { type: 'string', description: 'Full path of the file.' } }, required: ['path'] },
+        },
+    },
+    {
+        type: 'function',
+        function: {
+            name: 'show_item',
+            description: 'Navigate the app for the user: go into a folder (it becomes the centre of the chart and its contents are listed), or select a file so its details are shown. Use this when the user asks to open, go to, switch to or show something.',
+            parameters: { type: 'object', properties: { path: { type: 'string', description: 'Full path of the folder or file.' } }, required: ['path'] },
+        },
+    },
+    {
+        type: 'function',
+        function: {
+            name: 'open_in_file_manager',
+            description: 'Open the system file manager (Explorer / Finder) with a file or folder highlighted, so the user can work with it there.',
+            parameters: { type: 'object', properties: { path: { type: 'string', description: 'Full path of the folder or file.' } }, required: ['path'] },
+        },
+    },
+    {
+        type: 'function',
+        function: {
+            name: 'move_to_recycle_bin',
+            description: 'Delete files or folders for the user by moving them to the Recycle Bin / Trash. The app shows the user a confirmation with the list first, and nothing is deleted unless they agree. Only call this when the user has asked to delete these items.',
+            parameters: {
+                type: 'object',
+                properties: { paths: { type: 'array', items: { type: 'string' }, description: 'Full paths of the items to delete (at most 50).' } },
+                required: ['paths'],
+            },
+        },
+    },
+    {
+        type: 'function',
+        function: {
+            name: 'color_chart',
+            description: 'Switch how the chart is coloured: by folder, or by the AI importance scores (red = safe to delete, green = keep).',
+            parameters: { type: 'object', properties: { by: { type: 'string', enum: ['folder', 'importance'] } }, required: ['by'] },
         },
     },
 ] as const
@@ -369,6 +427,83 @@ async function readTextFile(env: ToolEnvironment, args: Record<string, unknown>)
     return `Beginning of ${node.path} (${formatBytes(node.size)}):\n---\n${excerpt}\n---${content.length > excerpt.length ? '\n(cut off here)' : ''}`
 }
 
+// ---------------------------------------------------------------------------------------------
+// Tools that act in the app
+// ---------------------------------------------------------------------------------------------
+
+const NO_APP = 'This cannot be done right now.'
+
+function showItem(env: ToolEnvironment, args: Record<string, unknown>): string {
+    if (!env.actions) return NO_APP
+    const node = resolveNode(env, args.path)
+    if (!node) return `There is no "${text(args.path)}" in the scan, so it cannot be shown. Use list_folder to find the right path.`
+    env.actions.show(node)
+    return node.type === 'directory'
+        ? `Done. The app now shows the folder ${node.path} (${formatBytes(node.size)}): it is the centre of the chart and its contents are listed on the right.`
+        : `Done. The file ${node.path} (${formatBytes(node.size)}) is now selected and its details are shown on the right.`
+}
+
+async function openInFileManager(env: ToolEnvironment, args: Record<string, unknown>): Promise<string> {
+    if (!env.actions) return NO_APP
+    const node = resolveNode(env, args.path)
+    if (!node) return `There is no "${text(args.path)}" in the scan.`
+    await env.actions.reveal(node)
+    return `Done. The file manager was opened with ${node.path} highlighted.`
+}
+
+/** Models send lists in many shapes: an array, one string, or a string holding a JSON array */
+function pathList(value: unknown): string[] {
+    if (Array.isArray(value)) return value.map(text).filter(Boolean)
+    const single = text(value)
+    if (!single) return []
+    if (single.startsWith('[')) {
+        try {
+            const parsed = JSON.parse(single)
+            if (Array.isArray(parsed)) return parsed.map(text).filter(Boolean)
+        } catch { /* a path that happens to start with a bracket */ }
+    }
+    return [single]
+}
+
+async function moveToRecycleBin(env: ToolEnvironment, args: Record<string, unknown>): Promise<string> {
+    if (!env.actions) return NO_APP
+    const wanted = pathList(args.paths ?? args.path)
+    if (!wanted.length) return 'Give the full paths of the items to delete in "paths".'
+    if (wanted.length > 50) return 'That is more than 50 items at once. Delete a folder as a whole, or ask in smaller batches.'
+
+    const nodes: TreeNode[] = []
+    const problems: string[] = []
+    for (const path of wanted) {
+        const node = resolveNode(env, path)
+        if (!node) problems.push(`"${path}" is not in the scan`)
+        else if (node === env.root) problems.push(`${node.path} is the scanned folder itself and cannot be deleted from here`)
+        else if (!nodes.includes(node)) nodes.push(node)
+    }
+    if (!nodes.length) return `Nothing was deleted: ${problems.join('; ')}.`
+
+    const outcome = await env.actions.trash(nodes)
+    const notes = problems.length ? ` Not found: ${problems.join('; ')}.` : ''
+    if (outcome.cancelled) return `The user was shown the list and chose not to delete. Nothing was changed.${notes}`
+    const lines: string[] = []
+    if (outcome.trashed.length) {
+        lines.push(`The user confirmed. Moved to the Recycle Bin, freeing ${formatBytes(outcome.freedBytes)} from the scan (the space on disk comes back when the Recycle Bin is emptied):`)
+        for (const path of outcome.trashed) lines.push(`- ${path}`)
+    }
+    if (outcome.failed.length) {
+        lines.push('Could not be deleted:')
+        for (const failure of outcome.failed) lines.push(`- ${failure.path}: ${failure.message}`)
+    }
+    return (lines.join('\n') || 'Nothing was deleted.') + notes
+}
+
+function colorChart(env: ToolEnvironment, args: Record<string, unknown>): string {
+    if (!env.actions) return NO_APP
+    const mode = text(args.by) === 'importance' ? 'importance' : 'folder'
+    return env.actions.colorBy(mode)
+        ? `Done. The chart is now coloured by ${mode}.`
+        : 'There are no importance scores yet. The user gets them by selecting a folder and pressing "Analyze with AI".'
+}
+
 /** Run a tool the model asked for. Never throws: problems are reported back to the model as text. */
 export async function runExpertTool(env: ToolEnvironment, name: string, args: Record<string, unknown>): Promise<string> {
     try {
@@ -380,6 +515,10 @@ export async function runExpertTool(env: ToolEnvironment, name: string, args: Re
             case 'old_files': return oldFiles(env, args)
             case 'possible_duplicates': return possibleDuplicates(env, args)
             case 'read_text_file': return await readTextFile(env, args)
+            case 'show_item': return showItem(env, args)
+            case 'open_in_file_manager': return await openInFileManager(env, args)
+            case 'move_to_recycle_bin': return await moveToRecycleBin(env, args)
+            case 'color_chart': return colorChart(env, args)
             default: return `There is no tool called "${name}".`
         }
     } catch (error) {

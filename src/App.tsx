@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Settings, RefreshCw, FolderOpen, Home, ChevronRight, Palette, Trash2, AlertTriangle, MessagesSquare } from 'lucide-react'
+import type { ExpertActions, TrashOutcome } from './lib/expertTools'
 import type { Analysis, AppInfo, GhostProgress, Language, OllamaStatus, Preferences, ScanProgress, ScanStats, TreeNode, UpdateInfo } from './types'
 import { api } from './api'
 import { I18nProvider, resolveLanguage, useT, useLocale } from './i18n'
@@ -71,6 +72,8 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
 
     const [analyses, setAnalyses] = useState<Map<string, Analysis>>(new Map())
     const [colorByImportance, setColorByImportance] = useState(false)
+    const analysesRef = useRef(analyses)
+    analysesRef.current = analyses
     const [ollama, setOllama] = useState<OllamaStatus | null>(null)
     const [update, setUpdate] = useState<UpdateInfo | null>(null)
     const [checkingUpdate, setCheckingUpdate] = useState(false)
@@ -85,6 +88,8 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
     const [ghostResults, setGhostResults] = useState<{ folder: string, results: Analysis[] } | null>(null)
 
     const scanToken = useRef(0)
+    // The expert asked for a deletion and is waiting to hear what the user decided
+    const trashWaiter = useRef<((outcome: TrashOutcome) => void) | null>(null)
     const modalOpen = showSettings || !!pendingTrash || ghostRunning || !!ghostResults
 
     // ----- Background information ---------------------------------------------------------
@@ -220,9 +225,20 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
         if (real.length) setPendingTrash(real)
     }, [tree])
 
+    const settleTrash = (outcome: TrashOutcome) => {
+        trashWaiter.current?.(outcome)
+        trashWaiter.current = null
+    }
+
+    const cancelTrash = () => {
+        setPendingTrash(null)
+        settleTrash({ cancelled: true, trashed: [], failed: [], freedBytes: 0 })
+    }
+
     const confirmTrash = async () => {
         if (!tree || !pendingTrash) return
         setTrashing(true)
+        const outcome: TrashOutcome = { cancelled: false, trashed: [], failed: [], freedBytes: 0 }
         try {
             const result = await api.trash(pendingTrash.map(n => n.path))
             const removed = pendingTrash.filter(n => result.trashed.includes(n.path))
@@ -235,6 +251,9 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
             const selectionGone = selected && removed.some(node => isInside(node, selected, tree.parents))
 
             const freed = removeNodes(tree.root, tree.parents, result.trashed)
+            outcome.trashed = result.trashed
+            outcome.failed = result.failed
+            outcome.freedBytes = freed
             setViewRoot(nextRoot)
             if (selectionGone) setSelected(null)
             setHovered(null)
@@ -252,9 +271,11 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
             }
         } catch (e) {
             toast('error', t('toast.trashFailed', { count: pendingTrash.length, message: String(e) }))
+            outcome.failed = pendingTrash.map(n => ({ path: n.path, message: String(e) }))
         } finally {
             setTrashing(false)
             setPendingTrash(null)
+            settleTrash(outcome)
         }
     }
 
@@ -316,6 +337,29 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
         setViewRoot(parent)
         setSelected(node)
     }, [tree])
+
+    // What the expert may do here on the user's behalf. Deleting goes through the same
+    // confirmation as the Delete key: the expert proposes, the user decides.
+    const expertActions = useMemo<ExpertActions>(() => ({
+        show: (node) => {
+            if (node.type === 'directory') zoomTo(node)
+            else revealFromExpert(node)
+        },
+        reveal: (node) => api.reveal(node.path),
+        trash: (nodes) => new Promise<TrashOutcome>((resolve) => {
+            const real = nodes.filter(n => !n.aggregate && n !== tree?.root)
+            if (!real.length) return resolve({ cancelled: true, trashed: [], failed: [], freedBytes: 0 })
+            // A request that was still open is answered as declined
+            settleTrash({ cancelled: true, trashed: [], failed: [], freedBytes: 0 })
+            trashWaiter.current = resolve
+            setPendingTrash(real)
+        }),
+        colorBy: (mode) => {
+            if (mode === 'importance' && analysesRef.current.size === 0) return false
+            setColorByImportance(mode === 'importance')
+            return true
+        },
+    }), [tree, zoomTo, revealFromExpert])
 
     // ----- Keyboard and drag & drop -------------------------------------------------------
 
@@ -489,6 +533,7 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
                                     treeVersion={treeVersion}
                                     onClose={() => setShowExpert(false)}
                                     onReveal={revealFromExpert}
+                                    actions={expertActions}
                                     onOpenSettings={() => setShowSettings(true)}
                                 />
                             )}
@@ -571,12 +616,12 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
             {pendingTrash && (
                 <Modal
                     title={<><AlertTriangle className="w-5 h-5 text-rose-400" />{t('trash.title')}</>}
-                    onClose={trashing ? undefined : () => setPendingTrash(null)}
+                    onClose={trashing ? undefined : cancelTrash}
                     width="max-w-md"
                     testId="confirm-trash"
                     footer={
                         <div className="flex justify-end gap-2">
-                            <button onClick={() => setPendingTrash(null)} disabled={trashing} className="secondary-button">{t('common.cancel')}</button>
+                            <button onClick={cancelTrash} disabled={trashing} className="secondary-button">{t('common.cancel')}</button>
                             <button onClick={confirmTrash} disabled={trashing} className="primary-button !bg-rose-600 hover:!bg-rose-500" data-testid="confirm-trash-button" autoFocus>
                                 <Trash2 className="w-4 h-4" />{trashing ? t('trash.working') : t('trash.confirm')}
                             </button>

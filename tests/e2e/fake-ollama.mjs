@@ -39,6 +39,17 @@ function chatReply(payload) {
     if (/slow/i.test(last.content || '')) {
         return Array.from({ length: 400 }, (_, i) => ({ message: { role: 'assistant', content: `word${i} ` }, done: false }))
     }
+    // Requests to do something in the app are answered with the matching action tool
+    const inside = (name) => root + (root.includes('\\') ? '\\' : '/') + name
+    const call = (name, args) => [
+        { message: { role: 'assistant', content: '', tool_calls: [{ function: { name, arguments: args } }] }, done: false },
+        { message: { role: 'assistant', content: '' }, done: true },
+    ]
+    if (payload.tools?.length && last.role === 'user') {
+        if (/go to the biggest/i.test(last.content)) return call('show_item', { path: inside('media') })
+        if (/delete the leftovers/i.test(last.content)) return call('move_to_recycle_bin', { paths: [inside('delete-me.bin'), inside('delete-this-folder')] })
+    }
+    if (last.role === 'tool' && last.tool_name !== 'list_folder') return say(`Result: ${last.content.split('\n')[0]}`)
     if (payload.tools?.length && last.role === 'user' && !/Now write your answer/.test(last.content)) {
         return [
             { message: { role: 'assistant', content: '', tool_calls: [{ function: { name: 'list_folder', arguments: { path: root } } }] }, done: false },

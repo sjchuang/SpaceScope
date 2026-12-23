@@ -3,7 +3,7 @@ import { ArrowUp, Check, Loader2, MessagesSquare, RotateCcw, Search, Square, X }
 import { api } from '../api'
 import { useT, type StringKey } from '../i18n'
 import type { Analysis, ExpertMessage, Language, ScanStats, TreeNode } from '../types'
-import { EXPERT_TOOLS, describeScan, resolveNode, runExpertTool, type ToolEnvironment } from '../lib/expertTools'
+import { EXPERT_TOOLS, describeScan, resolveNode, runExpertTool, type ExpertActions, type ToolEnvironment } from '../lib/expertTools'
 import { Markdown } from './Markdown'
 
 interface ExpertChatProps {
@@ -20,6 +20,8 @@ interface ExpertChatProps {
     onClose: () => void
     /** Show an item of the scan in the chart and the details panel */
     onReveal: (node: TreeNode) => void
+    /** What the expert may do in the app on the user's behalf */
+    actions: ExpertActions
     onOpenSettings: () => void
 }
 
@@ -46,7 +48,7 @@ const MAX_TOOL_RESULT_CHARS = 6000
 const NUDGE = 'Now write your answer to my question, using what you have found.'
 
 export function ExpertChat(props: ExpertChatProps) {
-    const { open, root, stats, viewRoot, selected, analyses, platform, language, treeVersion, onClose, onReveal, onOpenSettings } = props
+    const { open, root, stats, viewRoot, selected, analyses, platform, language, treeVersion, onClose, onReveal, actions, onOpenSettings } = props
     const t = useT()
 
     const [entries, setEntries] = useState<Entry[]>([])
@@ -73,7 +75,11 @@ export function ExpertChat(props: ExpertChatProps) {
             const preview = await api.preview(path)
             return preview.kind === 'text' ? preview.text : preview.kind === 'empty' ? '' : null
         },
-    }), [root, separator, analyses, treeVersion])
+        actions,
+    }), [root, separator, analyses, treeVersion, actions])
+    // A conversation outlives many renders: tools always work with the scan as it is now
+    const latestEnv = useRef(env)
+    latestEnv.current = env
 
     useEffect(() => {
         if (!open) return
@@ -148,9 +154,13 @@ export function ExpertChat(props: ExpertChatProps) {
                 if (!reply.toolCalls.length) break
 
                 for (const call of reply.toolCalls) {
-                    const target = String(call.arguments.path ?? call.arguments.name_contains ?? call.arguments.extension ?? '')
+                    const paths = call.arguments.paths
+                    const target = Array.isArray(paths)
+                        // Names are enough here: the confirmation shows the full paths
+                        ? paths.slice(0, 3).map(p => String(p).split(/[\\/]/).filter(Boolean).pop() || String(p)).join(', ') + (paths.length > 3 ? ` +${paths.length - 3}` : '')
+                        : String(call.arguments.path ?? call.arguments.name_contains ?? call.arguments.extension ?? call.arguments.by ?? '')
                     patchLast(entry => ({ ...entry, thinking: false, steps: [...entry.steps, { tool: call.name, target, done: false }] }))
-                    const result = await runExpertTool(env, call.name, call.arguments)
+                    const result = await runExpertTool({ ...latestEnv.current, now: Date.now() }, call.name, call.arguments)
                     history.current.push({
                         role: 'tool',
                         toolName: call.name,

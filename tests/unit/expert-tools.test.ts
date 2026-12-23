@@ -166,6 +166,66 @@ describe('expert tools', () => {
     })
 })
 
+describe('tools that act in the app', () => {
+    const acting = (overrides: Partial<NonNullable<ToolEnvironment['actions']>> = {}) => {
+        const log: string[] = []
+        const actions: NonNullable<ToolEnvironment['actions']> = {
+            show: node => { log.push(`show ${node.path}`) },
+            reveal: async node => { log.push(`reveal ${node.path}`) },
+            trash: async nodes => {
+                log.push(`trash ${nodes.map(n => n.name).join(',')}`)
+                return { cancelled: false, trashed: nodes.map(n => n.path), failed: [], freedBytes: nodes.reduce((sum, n) => sum + n.size, 0) }
+            },
+            colorBy: mode => { log.push(`color ${mode}`); return true },
+            ...overrides,
+        }
+        return { log, act: (name: string, args: Record<string, unknown>) => runExpertTool({ ...env, actions }, name, args) }
+    }
+
+    it('show_item and open_in_file_manager act on the item that was meant', async () => {
+        const { log, act } = acting()
+        expect(await act('show_item', { path: 'c:/data/downloads' })).toContain('The app now shows the folder C:\\Data\\Downloads')
+        expect(await act('show_item', { path: 'C:\\Data\\README' })).toContain('is now selected')
+        expect(await act('open_in_file_manager', { path: 'Backup' })).toContain('C:\\Data\\Backup highlighted')
+        expect(await act('show_item', { path: 'C:\\Windows' })).toContain('cannot be shown')
+        expect(log).toEqual(['show C:\\Data\\Downloads', 'show C:\\Data\\README', 'reveal C:\\Data\\Backup'])
+    })
+
+    it('move_to_recycle_bin reports what the user decided', async () => {
+        const confirmed = acting()
+        const done = await confirmed.act('move_to_recycle_bin', { paths: ['C:\\Data\\Downloads\\setup.exe', 'C:\\Data\\Empty', 'C:\\Data\\ghost.bin'] })
+        expect(done).toContain('The user confirmed. Moved to the Recycle Bin, freeing 300 MB')
+        expect(done).toContain('- C:\\Data\\Downloads\\setup.exe')
+        expect(done).toContain('Not found: "C:\\Data\\ghost.bin" is not in the scan')
+        expect(confirmed.log).toEqual(['trash setup.exe,Empty'])
+
+        const declined = acting({ trash: async () => ({ cancelled: true, trashed: [], failed: [], freedBytes: 0 }) })
+        expect(await declined.act('move_to_recycle_bin', { paths: 'C:\\Data\\README' })).toContain('chose not to delete. Nothing was changed.')
+
+        const failing = acting({ trash: async nodes => ({ cancelled: false, trashed: [], failed: [{ path: nodes[0].path, message: 'in use' }], freedBytes: 0 }) })
+        expect(await failing.act('move_to_recycle_bin', { paths: '["C:\\\\Data\\\\README"]' })).toContain('C:\\Data\\README: in use')
+    })
+
+    it('never offers the scanned folder itself, nothing, or too much for deletion', async () => {
+        const { log, act } = acting()
+        expect(await act('move_to_recycle_bin', { paths: ['C:\\Data'] })).toContain('is the scanned folder itself')
+        expect(await act('move_to_recycle_bin', { paths: ['C:\\Windows\\System32'] })).toContain('Nothing was deleted')
+        expect(await act('move_to_recycle_bin', {})).toContain('Give the full paths')
+        expect(await act('move_to_recycle_bin', { paths: Array.from({ length: 51 }, (_, i) => `C:\\Data\\f${i}`) })).toContain('more than 50')
+        expect(log).toEqual([])
+    })
+
+    it('color_chart says so when there are no scores to colour by', async () => {
+        expect(await acting().act('color_chart', { by: 'importance' })).toContain('now coloured by importance')
+        expect(await acting({ colorBy: () => false }).act('color_chart', { by: 'importance' })).toContain('no importance scores yet')
+    })
+
+    it('does nothing when there is no app to act in', async () => {
+        expect(await run('show_item', { path: 'C:\\Data' })).toBe('This cannot be done right now.')
+        expect(await run('move_to_recycle_bin', { paths: ['C:\\Data\\README'] })).toBe('This cannot be done right now.')
+    })
+})
+
 describe('describeScan', () => {
     it('tells the model what was scanned, where the user is and what is selected', () => {
         const projects = root.children!.find(c => c.name === 'Projects')!
