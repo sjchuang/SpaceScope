@@ -729,11 +729,28 @@ console.log('\nSmall window')
 // -------------------------------------------------------------------------------------------
 {
     const small = createFixture()
-    const { app, page } = await launchApp({ pick: small, env: { ...env, SPACESCOPE_E2E_SIZE: '1024x720' } })
+    // The conversation panel is only offered while Ollama is there
+    const smallOllama = await startFakeOllama()
+    const { app, page } = await launchApp({ pick: small, env: { ...env, OLLAMA_HOST: smallOllama.url, SPACESCOPE_E2E_SIZE: '1024x720' } })
 
-    await step('double-clicking any visible row opens it, even when the window is short', async () => {
+    await step('with the conversation open in a small window, the toolbar and the chart stay in reach', async () => {
         await page.click(tid('pick-folder'))
         await waitForExplore(page)
+        await page.click(tid('open-expert'))
+        await page.waitForSelector(tid('expert'))
+        const panel = await page.locator(tid('expert')).boundingBox()
+        const crumb = await page.locator(`${tid('breadcrumbs')} button`).first().boundingBox()
+        const chart = await page.locator('svg[role="img"]').first().boundingBox()
+        assert.ok(crumb.x >= panel.x + panel.width, 'the path bar is beside the panel, not under it')
+        assert.ok(chart.x >= panel.x + panel.width && chart.width >= 200, 'the chart is still there')
+        await shot(page, 'small-window-conversation')
+        await page.click(tid('rescan'))
+        await waitForExplore(page)
+        await page.click(tid('expert-close'))
+        await page.waitForSelector(tid('expert-rail'))
+    })
+
+    await step('double-clicking any visible row opens it, even when the window is short', async () => {
         const before = await page.locator(tid('item-list')).boundingBox()
         await row(page, 'documents').click()
         const after = await page.locator(tid('item-list')).boundingBox()
@@ -747,6 +764,7 @@ console.log('\nSmall window')
         await shot(page, 'small-window')
         assert.equal(await closeApp(app, page), 'clean')
     })
+    await smallOllama.close()
     removeDir(small)
 }
 

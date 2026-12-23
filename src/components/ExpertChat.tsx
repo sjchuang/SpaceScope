@@ -479,7 +479,8 @@ export function ExpertChat(props: ExpertChatProps) {
 
     return (
         <section
-            className={`absolute inset-y-0 left-0 z-30 xl:relative xl:inset-auto xl:z-auto w-[min(440px,100%)] shrink-0 flex flex-col border-r border-white/10 bg-[#0c111d] shadow-2xl shadow-black/60 xl:shadow-none expert-panel ${dragging ? 'is-dragging' : ''}`}
+            // Always beside the rest, never over it: the toolbar and the chart stay reachable in a narrow window
+            className={`relative w-[clamp(300px,34vw,440px)] shrink-0 flex flex-col border-r border-white/10 bg-[#0c111d] expert-panel ${dragging ? 'is-dragging' : ''}`}
             data-testid="expert"
             onKeyDown={(e) => {
                 if (e.key !== 'Escape') return
