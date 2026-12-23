@@ -1,7 +1,9 @@
 import type {
     AppInfo, Preferences, UpdateInfo, ScanResponse, ScanProgress, PreviewResult, TrashResult,
     OllamaStatus, GhostSettings, Analysis, GhostScanResponse, GhostProgress, ExpertMessage, ExpertReply,
+    PullProgress, ConversationSummary, Conversation,
 } from './types'
+import type { AttachmentData } from './lib/attachments'
 import { unpackTree } from './lib/treeCodec'
 
 declare global {
@@ -55,4 +57,18 @@ export const api = {
     cancelExpert: (): Promise<void> => invoke('expert:cancel'),
     onExpertDelta: (listener: (delta: { text?: string, thinking?: boolean }) => void) => window.spacescope.on('expert:delta', listener),
     onGhostProgress: (listener: (progress: GhostProgress) => void) => window.spacescope.on('ghost:progress', listener),
+
+    pullModel: (name: string): Promise<PullProgress> => invoke('ollama:pull', name),
+    cancelPull: (name: string): Promise<void> => invoke('ollama:cancelPull', name),
+    onPullProgress: (listener: (progress: PullProgress) => void) => window.spacescope.on('ollama:pullProgress', listener),
+
+    listConversations: (): Promise<ConversationSummary[]> => invoke('chat:list'),
+    loadConversation: (id: string): Promise<Conversation | null> => invoke('chat:load', id),
+    saveConversation: (input: { id: string, title: string, folder: string, model: string, messageCount: number, data: string }): Promise<ConversationSummary | null> => invoke('chat:save', input),
+    renameConversation: (id: string, title: string): Promise<boolean> => invoke('chat:rename', id, title),
+    deleteConversation: (id: string): Promise<boolean> => invoke('chat:delete', id),
+    clearConversations: (): Promise<number> => invoke('chat:clear'),
+    pickFiles: (): Promise<string[]> => invoke('chat:pickFiles'),
+    readAttachment: (path: string): Promise<AttachmentData> => invoke('chat:readAttachment', path),
+    describeImage: (image: string): Promise<{ ok: boolean, model?: string, text?: string }> => invoke('chat:describeImage', image),
 }

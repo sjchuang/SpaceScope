@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, shell, dialog, Menu, clipboard, screen } from 'electron'
+import { app, BrowserWindow, ipcMain, shell, dialog, Menu, clipboard, screen, nativeImage } from 'electron'
 import { execFile } from 'child_process'
 import path from 'path'
 import fs from 'fs/promises'
@@ -10,8 +10,14 @@ import {
     configureDatabase, initDatabase, closeDatabase, getAppValue, setAppValue,
     getFileAnalysisByModifiedAt, upsertFileAnalysis, getAllAnalysesForDirectory, deleteAnalysesUnder,
     clearAllAnalyses, getSettings, saveSettings, type GhostSettings, type FileAnalysis,
+    listConversations, getConversation, saveConversation, renameConversation, deleteConversation, clearConversations,
 } from './database'
-import { getFileCategory, quickAssess, judgeItem, describeImage, getOllamaStatus, type ItemFacts } from './ai-service'
+import {
+    getFileCategory, quickAssess, judgeItem, describeImage, describeImageData, getOllamaStatus, pullModel,
+    type ItemFacts, type OllamaStatus,
+} from './ai-service'
+import { readAttachment } from './attachments'
+import { resolveModel } from '../src/lib/models'
 import { askExpert, type ExpertRequest, type ExpertReply } from './expert'
 import { createUpdater, type Updater, type UpdateProgress } from './updater'
 import { isNewerVersion, isInsidePath, mapWithConcurrency, looksBinary } from './util'
@@ -37,6 +43,31 @@ let scannedRoot: string | null = null
 let activeScan: { cancelled: boolean } | null = null
 let activeGhostScan: { cancelled: boolean } | null = null
 let activeExpert: AbortController | null = null
+const activePulls = new Map<string, AbortController>()
+/** What Ollama had installed when it was last asked, so a question does not have to ask again */
+let knownModels: { at: number, status: OllamaStatus } | null = null
+
+async function ollamaStatus(maxAgeMs = 0): Promise<OllamaStatus> {
+    if (knownModels && knownModels.status.running && Date.now() - knownModels.at < maxAgeMs) return knownModels.status
+    const status = await getOllamaStatus()
+    knownModels = { at: Date.now(), status }
+    return status
+}
+
+/** A picture attached to a question, small enough for a vision model and for the conversation history */
+function loadAttachedImage(filePath: string): { image: string, thumb: string } | null {
+    const picture = nativeImage.createFromPath(filePath)
+    if (picture.isEmpty()) return null
+    const { width, height } = picture.getSize()
+    const fit = (limit: number) => {
+        const scale = Math.min(1, limit / Math.max(width, height))
+        return scale < 1 ? picture.resize({ width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)), quality: 'good' }) : picture
+    }
+    return {
+        image: fit(1280).toJPEG(82).toString('base64'),
+        thumb: `data:image/jpeg;base64,${fit(96).toJPEG(70).toString('base64')}`,
+    }
+}
 
 interface Preferences {
     language: 'auto' | 'en' | 'zh-TW'
@@ -310,9 +341,15 @@ async function readExcerpt(filePath: string, bytes = 4096): Promise<{ text: stri
 }
 
 async function runGhostScan(dirPath: string, language: 'English' | 'Traditional Chinese'): Promise<GhostScanResult> {
-    const settings = getSettings()
-    const status = await getOllamaStatus()
+    const stored = getSettings()
+    const status = await ollamaStatus()
     if (!status.running) return { ok: false, reason: 'ollama-not-running' }
+    // A model the user did not choose is chosen here, among the installed ones
+    const settings = {
+        ...stored,
+        llmModel: resolveModel(stored.llmModel, status.models, 'chat'),
+        vlmModel: resolveModel(stored.vlmModel, status.models, 'vision'),
+    }
     if (!status.models.some(m => m.name === settings.llmModel)) return { ok: false, reason: 'model-missing', model: settings.llmModel }
     const useVision = settings.analyzeImages && status.models.some(m => m.name === settings.vlmModel)
 
@@ -573,9 +610,26 @@ function registerIpcHandlers(): void {
     // Ollama and ghost files ----------------------------------------------------------------
 
     ipcMain.handle('ollama:getStatus', async () => {
-        const status = await getOllamaStatus()
+        const status = await ollamaStatus()
         return { ...status, installed: status.running || await isOllamaInstalled() }
     })
+
+    // Download one of the suggested models. Progress arrives as "ollama:pullProgress" events.
+    ipcMain.handle('ollama:pull', async (_, name: string) => {
+        if (typeof name !== 'string') return { name: String(name), status: '', percent: 0, done: true, error: 'Invalid model name' }
+        activePulls.get(name)?.abort()
+        const controller = new AbortController()
+        activePulls.set(name, controller)
+        try {
+            const result = await pullModel(name, progress => send('ollama:pullProgress', progress), controller.signal)
+            knownModels = null
+            return result
+        } finally {
+            if (activePulls.get(name) === controller) activePulls.delete(name)
+        }
+    })
+
+    ipcMain.handle('ollama:cancelPull', (_, name: string) => { activePulls.get(name)?.abort() })
 
     ipcMain.handle('ghost:getSettings', () => getSettings())
 
@@ -605,7 +659,12 @@ function registerIpcHandlers(): void {
         const controller = new AbortController()
         activeExpert = controller
         try {
-            const model = getSettings().llmModel
+            let model = getSettings().llmModel
+            if (!model) {
+                const status = await ollamaStatus(60000)
+                if (!status.running) return { ok: false, reason: 'ollama-not-running' }
+                model = resolveModel('', status.models, 'chat')
+            }
             if (!model) return { ok: false, reason: 'model-missing', message: '' }
             let context = typeof request.context === 'string' ? request.context : ''
             // How full the drive is matters for advice, and only this side can find out
@@ -634,6 +693,53 @@ function registerIpcHandlers(): void {
     })
 
     ipcMain.handle('expert:cancel', () => { activeExpert?.abort() })
+
+    // Conversations with the expert are kept, so they can be read again and continued ----------
+
+    ipcMain.handle('chat:list', () => listConversations())
+    ipcMain.handle('chat:load', (_, id: string) => typeof id === 'string' ? getConversation(id) : null)
+    ipcMain.handle('chat:save', (_, input: { id: string, title: string, folder: string, model: string, messageCount: number, data: string }) => {
+        try {
+            return saveConversation({
+                id: String(input?.id), title: String(input?.title ?? ''), folder: String(input?.folder ?? ''),
+                model: String(input?.model ?? ''), messageCount: Number(input?.messageCount) || 0, data: String(input?.data ?? ''),
+            })
+        } catch (e) {
+            logError('chat:save', e)
+            return null
+        }
+    })
+    ipcMain.handle('chat:rename', (_, id: string, title: string) => typeof id === 'string' && typeof title === 'string' && renameConversation(id, title))
+    ipcMain.handle('chat:delete', (_, id: string) => typeof id === 'string' && deleteConversation(id))
+    ipcMain.handle('chat:clear', () => clearConversations())
+
+    // Files attached to a question. They are read here and only ever handed to the window.
+    ipcMain.handle('chat:pickFiles', async () => {
+        // Lets automated tests attach files without the native dialog
+        if (process.env.SPACESCOPE_E2E_ATTACH) return process.env.SPACESCOPE_E2E_ATTACH.split('|')
+        const options = { properties: ['openFile' as const, 'multiSelections' as const] }
+        const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+        return result.canceled ? [] : result.filePaths
+    })
+
+    ipcMain.handle('chat:readAttachment', (_, target: string) => {
+        if (typeof target !== 'string' || !path.isAbsolute(target)) return { name: String(target), path: '', size: 0, kind: 'unsupported', problem: 'unreadable' }
+        return readAttachment(target, { locale: app.getLocale(), loadImage: loadAttachedImage })
+    })
+
+    // For chat models that cannot look at pictures: let an installed vision model describe one
+    ipcMain.handle('chat:describeImage', async (_, image: string) => {
+        if (typeof image !== 'string' || !image || image.length > 4 * 1024 * 1024) return { ok: false }
+        try {
+            const status = await ollamaStatus(60000)
+            const model = resolveModel(getSettings().vlmModel, status.models, 'vision')
+            if (!model || !status.models.some(m => m.name === model && m.vision)) return { ok: false }
+            return { ok: true, model, text: await describeImageData(image, model) }
+        } catch (e) {
+            logError('chat:describeImage', e)
+            return { ok: false }
+        }
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -662,6 +768,7 @@ if (!app.requestSingleInstanceLock()) {
         if (activeScan) activeScan.cancelled = true
         if (activeGhostScan) activeGhostScan.cancelled = true
         activeExpert?.abort()
+        for (const pull of activePulls.values()) pull.abort()
         closeDatabase()
     })
 

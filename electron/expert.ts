@@ -19,6 +19,8 @@ export interface ChatMessage {
     toolCalls?: ToolCall[]
     /** On tool messages: which tool this is the result of */
     toolName?: string
+    /** On user messages: attached pictures, base64 */
+    images?: string[]
 }
 
 export interface ExpertRequest {
@@ -43,14 +45,17 @@ export interface ExpertEvents {
     onThinking: () => void
 }
 
-const MAX_MESSAGE_CHARS = 12000
+// A question may carry attached files (see src/lib/attachments.ts for their budget)
+const MAX_MESSAGE_CHARS = 40000
+const MAX_IMAGES = 5
+const MAX_IMAGE_CHARS = 4 * 1024 * 1024
 const MAX_CONTEXT_CHARS = 8000
 
 function systemPrompt(request: ExpertRequest): string {
     const language = request.language === 'zh-TW' ? 'Traditional Chinese as used in Taiwan' : 'English'
     return [
         EXPERT_SKILL,
-        '## The scan the user has open',
+        '## What the user has open',
         request.context.slice(0, MAX_CONTEXT_CHARS),
         `The interface is set to ${language}. Use that language unless the user writes in another one.`,
     ].join('\n\n')
@@ -63,7 +68,9 @@ function toOllamaMessages(request: ExpertRequest): unknown[] {
         if (!message || typeof message.content !== 'string') continue
         const content = message.content.slice(0, MAX_MESSAGE_CHARS)
         if (message.role === 'user') {
-            messages.push({ role: 'user', content })
+            const images = (Array.isArray(message.images) ? message.images : [])
+                .filter(image => typeof image === 'string' && image.length <= MAX_IMAGE_CHARS).slice(0, MAX_IMAGES)
+            messages.push({ role: 'user', content, ...(images.length ? { images } : {}) })
         } else if (message.role === 'assistant') {
             const calls = Array.isArray(message.toolCalls) ? message.toolCalls : []
             messages.push({

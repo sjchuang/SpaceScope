@@ -32,14 +32,18 @@ SpaceScope can ask a language model running on your own computer through [Ollama
 - The model follows a dedicated judging guide ([SKILL.md](electron/skills/file-importance/SKILL.md)) and sees facts about each item: name, size, dates, a sample of text content and what a folder contains
 - **Cleanup suggestions** list everything from least to most important; tick what you agree with and delete it in one go
 - The chart can be **coloured by importance** instead of by folder
-- Models are chosen from **menus filled with what your Ollama has installed**
+- Models are **chosen for you** among the ones your Ollama has installed, or picked from a menu that shows what each model can do (tools, vision, reasoning). Suggested models can be **downloaded from that menu**
 - Optional: let a vision model look at images first (slower, more accurate)
 - Add **your own rules** in plain words, for example "Anything under Clients is important"
 - Results are remembered until the file changes
 
 ### Talk to a data management expert
-Open **Ask the expert** to have a conversation about the folder you scanned, with the same local model.
+The panel on the left is a conversation with the same local model. It folds away to a narrow strip and comes back with `Ctrl/⌘ + E`.
 
+- **Conversations are kept**: browse, search, rename, continue or delete earlier ones. They are stored on your computer only
+- **Attach files to analyse** with the paperclip or by dropping them on the panel: text, CSV, Excel, Word and PowerPoint files, and pictures. Long files are given to the model in part, and it is told so
+- **Switch models** right under the question box
+- It also works before a folder is open, for questions and attached files
 - Ask in your own words: *What is taking up the most space? What can I safely delete? Are there duplicates? How should I organise this?*
 - The expert **looks things up in your scan** before it answers: it can list folders, find the largest or oldest files, search by name or type, add up file types, spot likely duplicates and read the start of a text file
 - Paths in its answers are **links**: click one to jump to that item in the chart
@@ -62,7 +66,7 @@ Open **Ask the expert** to have a conversation about the folder you scanned, wit
 | `Enter` | Look inside the selected folder |
 | `Backspace` | Go up one level |
 | `Delete` | Move the selected item to the Recycle Bin / Trash |
-| `Ctrl/⌘ + E` | Ask the expert |
+| `Ctrl/⌘ + E` | Show or hide the conversation |
 | `Ctrl/⌘ + ,` | Settings |
 | `Esc` | Close a dialog or clear the selection |
 
@@ -134,7 +138,7 @@ curl -fsSL https://raw.githubusercontent.com/sjchuang/SpaceScope/main/install.sh
 
 ### Optional extras
 
-- [Ollama](https://ollama.com) with at least one language model (for example `ollama pull gpt-oss:20b`) for the AI analysis
+- [Ollama](https://ollama.com) with at least one language model for the AI analysis and the expert. SpaceScope suggests models and can download them for you; good choices in December 2026 are `qwen3.8:27b` or `gemma4:26b` (24 GB of memory), `gpt-oss:20b`, `gemma4:12b` or `qwen3.5:9b` (16 GB), and `gemma4:e4b` or `qwen3.5:4b` (8 GB)
 
 ## 🚀 Building from Source
 
@@ -203,7 +207,7 @@ git push origin v0.2.0
 2. **Explore**: hover for details, click to select, double-click a folder to look inside, click the centre to go back up
 3. **Clean up**: select an item and press **Delete**; it goes to the Recycle Bin / Trash after you confirm
 4. **Ask the AI** (optional): start Ollama, press **Analyze with AI**, then review the cleanup suggestions. Models, image analysis and your own rules are in **Settings**
-5. **Ask the expert** (optional): press **Ask the expert** in the toolbar and type a question about what you see
+5. **Ask the expert** (optional): open the panel on the left and type a question about what you see, or attach a file
 
 > AI scores are advice from a language model, not a guarantee. Deleted items go to the Recycle Bin / Trash, so a mistake can be undone.
 
@@ -217,8 +221,9 @@ SpaceScope/
 │   ├── scanner.ts       # File system scanner (JavaScript, all systems)
 │   ├── scanner-native.ts # Reads the result of the fast Windows scanner
 │   ├── expert.ts        # Conversation with the data management expert
+│   ├── attachments.ts   # Reads files attached to a question (text, Office documents, pictures)
 │   ├── updater.ts       # In-app updates
-│   ├── database.ts      # SQLite: saved AI results, settings, app state
+│   ├── database.ts      # SQLite: saved AI results, conversations, settings, app state
 │   ├── ai-service.ts    # Ollama integration and judging
 │   └── skills/          # The guides given to the language model
 ├── native/
@@ -226,7 +231,7 @@ SpaceScope/
 ├── src/
 │   ├── App.tsx          # Application shell
 │   ├── components/      # Chart, details panel, dialogs
-│   ├── lib/             # Formatting, tree helpers and the expert's lookup tools
+│   ├── lib/             # Formatting, tree helpers, the expert's tools, suggested models
 │   └── i18n.tsx         # English and Traditional Chinese strings
 ├── tests/               # Unit and end-to-end tests
 ├── assets/              # Icon and screenshots

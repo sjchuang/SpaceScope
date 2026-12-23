@@ -71,6 +71,41 @@ html, body, #root {
 .expert-send {
   @apply flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-violet-600 text-white transition-colors hover:bg-violet-500 disabled:cursor-not-allowed disabled:opacity-30;
 }
+.expert-panel.is-dragging { box-shadow: inset 0 0 0 2px rgba(167, 139, 250, 0.5); }
+.attachment-chip {
+  @apply inline-flex max-w-[15rem] items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.06] px-2 py-1 text-[11px] text-slate-200;
+}
+.attachment-chip.is-problem { @apply border-amber-400/30 bg-amber-500/10 text-amber-100; }
+.conversation-row {
+  @apply flex items-center gap-1 rounded-xl px-3 py-2 transition-colors hover:bg-white/[0.06];
+  user-select: none;
+}
+.conversation-row.is-current { @apply bg-violet-500/15; }
+
+/* Choosing a model */
+.model-button {
+  @apply flex w-full items-center gap-2 rounded-lg border border-white/10 bg-black/30 px-3 py-2 outline-none transition-colors hover:border-white/20;
+}
+.model-button.is-open { @apply border-violet-400/60; }
+.model-chip {
+  @apply inline-flex max-w-[13rem] items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs text-slate-400 transition-colors hover:bg-white/10 hover:text-white;
+}
+.model-chip.is-open { @apply bg-white/10 text-white; }
+.model-menu {
+  @apply fixed z-[400] overflow-y-auto rounded-xl border border-white/10 bg-[#121829] p-1.5 shadow-2xl shadow-black/70;
+  animation: pop-in 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  user-select: none;
+}
+.model-option {
+  @apply flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors hover:bg-white/[0.07];
+}
+.model-option.is-selected { @apply bg-violet-500/15; }
+.model-option.is-static { @apply hover:bg-transparent; }
+.model-section { @apply px-3 pb-1 pt-3 text-[11px] font-semibold uppercase tracking-wider text-slate-500; }
+.model-tag {
+  @apply inline-flex shrink-0 items-center gap-1 rounded-md bg-white/[0.07] px-1.5 py-0.5 text-[10.5px] leading-none text-slate-400;
+}
+.model-tag.is-accent { @apply bg-violet-500/20 text-violet-200; }
 .md { overflow-wrap: anywhere; }
 .md-code { @apply rounded-md bg-white/10 px-1.5 py-0.5 font-mono text-[12px] text-slate-100; }
 .md-path {

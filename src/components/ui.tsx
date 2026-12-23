@@ -30,7 +30,8 @@ export function Modal({ title, subtitle, onClose, width = 'max-w-lg', children, 
         dialogRef.current?.focus()
         if (!onClose) return
         const onKey = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') { e.stopPropagation(); onClose() }
+            // An open menu inside the dialog closes first
+            if (e.key === 'Escape' && !document.querySelector('[data-popover]')) { e.stopPropagation(); onClose() }
         }
         window.addEventListener('keydown', onKey, true)
         return () => window.removeEventListener('keydown', onKey, true)

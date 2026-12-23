@@ -5,6 +5,7 @@ import { api } from '../api'
 import { useT } from '../i18n'
 import { Modal, Toggle, useToast } from './ui'
 import { UpdateControl } from './UpdateControl'
+import { ModelPicker, type ModelPulls } from './ModelPicker'
 
 interface SettingsModalProps {
     version: string
@@ -12,6 +13,7 @@ interface SettingsModalProps {
     ghostEnabled: boolean
     ollama: OllamaStatus | null
     update: UpdateInfo | null
+    pulls: ModelPulls
     checkingUpdate: boolean
     onPreferences: (changes: Partial<Preferences>) => void
     onRefreshOllama: () => Promise<void>
@@ -21,7 +23,7 @@ interface SettingsModalProps {
 }
 
 export function SettingsModal(props: SettingsModalProps) {
-    const { version, preferences, ghostEnabled, ollama, update, checkingUpdate, onPreferences, onRefreshOllama, onCheckUpdate, onCacheCleared, onClose } = props
+    const { version, preferences, ghostEnabled, ollama, update, pulls, checkingUpdate, onPreferences, onRefreshOllama, onCheckUpdate, onCacheCleared, onClose } = props
     const t = useT()
     const toast = useToast()
     const [settings, setSettings] = useState<GhostSettings | null>(null)
@@ -51,21 +53,6 @@ export function SettingsModal(props: SettingsModalProps) {
         const result = await api.clearGhostCache()
         onCacheCleared()
         toast('success', t('toast.cacheCleared', { count: result.count }))
-    }
-
-    const modelSelect = (value: string, visionOnly: boolean, onSelect: (model: string) => void, testId: string) => {
-        const installed = ollama?.models || []
-        // Only narrow to vision models when Ollama tells us which ones they are
-        const candidates = visionOnly && installed.some(m => m.vision) ? installed.filter(m => m.vision) : installed
-        const known = candidates.some(m => m.name === value)
-        return (
-            <select value={value} onChange={(e) => onSelect(e.target.value)} className="field" data-testid={testId}>
-                {!known && <option value={value}>{value}{ollama?.running ? ` — ${t('settings.notInstalled')}` : ''}</option>}
-                {candidates.map(m => (
-                    <option key={m.name} value={m.name}>{m.name} ({(m.size / 1024 ** 3).toFixed(1)} GB)</option>
-                ))}
-            </select>
-        )
     }
 
     const ollamaLine = !ollama
@@ -136,14 +123,16 @@ export function SettingsModal(props: SettingsModalProps) {
                     {ghostEnabled && settings && (
                         <div className="mt-4 space-y-4">
                             <div className="grid grid-cols-2 gap-3">
-                                <label className="block">
+                                <div>
                                     <span className="field-label">{t('settings.llm')}</span>
-                                    {modelSelect(settings.llmModel, false, (model) => save({ llmModel: model }), 'llm-model')}
-                                </label>
-                                <label className="block">
+                                    <ModelPicker value={settings.llmModel} purpose="chat" ollama={ollama} pulls={pulls} onChange={(model) => save({ llmModel: model })} testId="llm-model" />
+                                    <span className="mt-1 block text-[11px] leading-relaxed text-slate-500">{t('settings.llmHelp')}</span>
+                                </div>
+                                <div>
                                     <span className="field-label">{t('settings.vlm')}</span>
-                                    {modelSelect(settings.vlmModel, true, (model) => save({ vlmModel: model }), 'vlm-model')}
-                                </label>
+                                    <ModelPicker value={settings.vlmModel} purpose="vision" ollama={ollama} pulls={pulls} onChange={(model) => save({ vlmModel: model })} testId="vlm-model" />
+                                    <span className="mt-1 block text-[11px] leading-relaxed text-slate-500">{t('settings.vlmHelp')}</span>
+                                </div>
                             </div>
 
                             <div className="flex items-start gap-4">

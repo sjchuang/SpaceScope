@@ -1,3 +1,5 @@
+import type { ModelInfo } from './lib/models'
+
 export interface TreeNode {
     name: string
     path: string
@@ -43,6 +45,7 @@ export interface Analysis {
 }
 
 export interface GhostSettings {
+    /** Empty: the app picks among the installed models */
     llmModel: string
     vlmModel: string
     analyzeImages: boolean
@@ -64,7 +67,31 @@ export interface OllamaStatus {
     running: boolean
     installed: boolean
     version: string | null
-    models: { name: string, size: number, vision: boolean }[]
+    models: ModelInfo[]
+}
+
+/** How the download of a model is going */
+export interface PullProgress {
+    name: string
+    status: string
+    /** 0-100 */
+    percent: number
+    done: boolean
+    error?: string
+}
+
+export interface ConversationSummary {
+    id: string
+    title: string
+    folder: string
+    model: string
+    messageCount: number
+    createdAt: number
+    updatedAt: number
+}
+
+export interface Conversation extends ConversationSummary {
+    data: string
 }
 
 export interface ExpertToolCall {
@@ -78,6 +105,8 @@ export interface ExpertMessage {
     content: string
     toolCalls?: ExpertToolCall[]
     toolName?: string
+    /** On user messages: attached pictures, base64 */
+    images?: string[]
 }
 
 export type ExpertReply =

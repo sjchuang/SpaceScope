@@ -2,6 +2,7 @@ import fs from 'fs/promises'
 import path from 'path'
 // Bundled as text by esbuild (--loader:.md=text)
 import fileImportanceSkill from './skills/file-importance/SKILL.md'
+import { canPull, type ModelInfo } from '../src/lib/models'
 
 // The skill body (without its YAML front matter) is the system prompt for importance judgments
 const FILE_IMPORTANCE_SKILL = fileImportanceSkill.replace(/^---[\s\S]*?---\s*/, '').trim()
@@ -103,6 +104,23 @@ export async function describeImage(imagePath: string, model: string): Promise<s
         model
     )
     return description.trim().slice(0, 400)
+}
+
+/** The same for a picture that is already in memory (base64), such as one attached to a question */
+export async function describeImageData(base64Image: string, model: string): Promise<string> {
+    const response = await fetch(`${OLLAMA_API}/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(120000),
+        body: JSON.stringify({
+            model,
+            prompt: 'Describe this image in detail: what it shows, any text, numbers or labels that can be read in it, and whether it is a photo, a screenshot, a chart, a scan of a document, or something else.',
+            images: [base64Image],
+            stream: false,
+        }),
+    })
+    if (!response.ok) throw new Error(`Ollama VLM API error: ${response.status} ${response.statusText}`)
+    return ((await response.json() as OllamaResponse).response || '').trim().slice(0, 2500)
 }
 
 /**
@@ -334,12 +352,7 @@ export async function judgeItem(
     return parseJudgment(response)
 }
 
-export interface OllamaModelInfo {
-    name: string
-    size: number
-    /** True when the model accepts images */
-    vision: boolean
-}
+export type OllamaModelInfo = ModelInfo
 
 export interface OllamaStatus {
     running: boolean
@@ -369,7 +382,12 @@ export async function getOllamaStatus(): Promise<OllamaStatus> {
             try { capabilities = (await getJson('show', { model: m.name })).capabilities || null } catch { }
             // Older Ollama versions report no capabilities: keep the model and assume text only
             if (capabilities && !capabilities.includes('completion')) return null
-            return { name: m.name, size: m.size || 0, vision: !!capabilities?.includes('vision') }
+            return {
+                name: m.name, size: m.size || 0,
+                vision: !!capabilities?.includes('vision'),
+                tools: !!capabilities?.includes('tools'),
+                thinking: !!capabilities?.includes('thinking'),
+            }
         }))
         return {
             running: true,
@@ -378,5 +396,83 @@ export async function getOllamaStatus(): Promise<OllamaStatus> {
         }
     } catch {
         return { running: false, version: null, models: [] }
+    }
+}
+
+export interface PullProgress {
+    name: string
+    /** What Ollama is doing, in its own words ("pulling manifest", "verifying sha256 digest", ...) */
+    status: string
+    /** 0-100 */
+    percent: number
+    done: boolean
+    error?: string
+}
+
+/**
+ * Download a model through Ollama, reporting progress. Resolves with the last state:
+ * `done` without `error` means the model is installed.
+ */
+export async function pullModel(name: string, onProgress: (progress: PullProgress) => void, signal: AbortSignal): Promise<PullProgress> {
+    const state: PullProgress = { name, status: 'starting', percent: 0, done: false }
+    const finish = (error?: string): PullProgress => {
+        state.done = true
+        if (error) state.error = error
+        onProgress({ ...state })
+        return { ...state }
+    }
+    if (!canPull(name)) return finish('This model cannot be downloaded from here')
+
+    try {
+        const response = await fetch(`${OLLAMA_API}/pull`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal,
+            body: JSON.stringify({ model: name, stream: true }),
+        })
+        if (!response.ok || !response.body) {
+            let detail = ''
+            try { detail = (await response.json() as { error?: string }).error || '' } catch { /* no body */ }
+            return finish(detail || `Ollama error ${response.status}`)
+        }
+
+        // A model comes as several layers, each with its own byte count
+        const layers = new Map<string, { total: number, completed: number }>()
+        let succeeded = false
+        let failure = ''
+        let lastReport = 0
+        const decoder = new TextDecoder()
+        let buffered = ''
+        const handleLine = (line: string) => {
+            if (!line.trim()) return
+            let data: any
+            try { data = JSON.parse(line) } catch { return }
+            if (data.error) { failure = String(data.error); return }
+            if (typeof data.status === 'string') state.status = data.status
+            if (data.status === 'success') succeeded = true
+            if (data.digest && data.total) layers.set(data.digest, { total: data.total, completed: data.completed || 0 })
+            let total = 0, completed = 0
+            for (const layer of layers.values()) { total += layer.total; completed += layer.completed }
+            // Never go backwards when a new layer is announced
+            if (total > 0) state.percent = Math.max(state.percent, Math.min(99, Math.floor(completed / total * 100)))
+            if (Date.now() - lastReport > 200) { lastReport = Date.now(); onProgress({ ...state }) }
+        }
+        for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+            buffered += decoder.decode(chunk, { stream: true })
+            let newline: number
+            while ((newline = buffered.indexOf('\n')) >= 0) {
+                handleLine(buffered.slice(0, newline))
+                buffered = buffered.slice(newline + 1)
+            }
+        }
+        handleLine(buffered)
+        if (failure) return finish(failure)
+        if (!succeeded) return finish('The download ended early')
+        state.percent = 100
+        return finish()
+    } catch (error) {
+        if (signal.aborted) return finish('cancelled')
+        const message = error instanceof Error ? error.message : String(error)
+        return finish(/fetch failed|ECONNREFUSED/i.test(message) ? 'Ollama is not running' : message)
     }
 }

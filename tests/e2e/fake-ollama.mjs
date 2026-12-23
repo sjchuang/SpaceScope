@@ -36,6 +36,13 @@ function chatReply(payload) {
     if (/quiet/i.test(last.content || '')) {
         return [{ message: { role: 'assistant', content: '', thinking: 'Hmm.' }, done: false }, { message: { role: 'assistant', content: '' }, done: true }]
     }
+    // What arrived with the question is echoed, so tests can see what the model was given
+    if (last.role === 'user' && last.images?.length) return say(`I can see ${last.images.length} picture(s).`)
+    if (last.role === 'user' && /<attached-file|\[Attached /.test(last.content || '')) {
+        const rows = /<attached-file name="([^"]+)">\n([\s\S]*?)\n<\/attached-file>/.exec(last.content)
+        const note = /\[Attached [^\]]*\]/.exec(last.content)?.[0] || ''
+        return say(rows ? `File ${rows[1]} starts with: ${rows[2].split('\n')[0]}` : `Note: ${note}`)
+    }
     if (/slow/i.test(last.content || '')) {
         return Array.from({ length: 400 }, (_, i) => ({ message: { role: 'assistant', content: `word${i} ` }, done: false }))
     }
@@ -67,6 +74,7 @@ function chatReply(payload) {
 /** Start the fake server. `failFor` makes generate calls for matching item names fail. */
 export function startFakeOllama({ failFor = null } = {}) {
     const requests = []
+    const pulled = []
     const server = http.createServer((req, res) => {
         let body = ''
         req.on('data', chunk => { body += chunk })
@@ -83,12 +91,31 @@ export function startFakeOllama({ failFor = null } = {}) {
                     { name: 'test-llm:1b', size: 1024 ** 3 },
                     { name: 'test-vlm:2b', size: 2 * 1024 ** 3 },
                     { name: 'test-embed:latest', size: 512 * 1024 ** 2 },
+                    ...pulled.map(name => ({ name, size: 3 * 1024 ** 3 })),
                 ] })
             }
             if (req.url === '/api/show') {
                 const capabilities = payload.model?.includes('embed') ? ['embedding']
-                    : payload.model?.includes('vlm') ? ['completion', 'vision'] : ['completion']
+                    : payload.model?.includes('vlm') ? ['completion', 'vision'] : ['completion', 'tools', 'thinking']
                 return send(200, { capabilities })
+            }
+            if (req.url === '/api/pull') {
+                // A download in a few steps, like the real server reports it
+                const total = 1000
+                const lines = [
+                    { status: 'pulling manifest' },
+                    ...[100, 400, 700, 1000].map(completed => ({ status: 'pulling abc', digest: 'sha256:abc', total, completed })),
+                    { status: 'verifying sha256 digest' },
+                    { status: 'success' },
+                ]
+                res.writeHead(200, { 'Content-Type': 'application/x-ndjson' })
+                let i = 0
+                const next = () => {
+                    if (i >= lines.length) { pulled.push(payload.model); return res.end() }
+                    res.write(JSON.stringify(lines[i++]) + '\n')
+                    setTimeout(next, 120)
+                }
+                return next()
             }
             if (req.url === '/api/generate') {
                 if (payload.images) return send(200, { response: 'A photo of a colourful chart icon.' })

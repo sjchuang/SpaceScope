@@ -21,6 +21,7 @@ export interface FileAnalysis {
 }
 
 export interface GhostSettings {
+    /** Empty means: let the app choose among the installed models */
     llmModel: string
     vlmModel: string
     /** Describe images with the vision model before judging them (slower) */
@@ -29,8 +30,9 @@ export interface GhostSettings {
 }
 
 export const DEFAULT_SETTINGS: GhostSettings = {
-    llmModel: 'gpt-oss:20b',
-    vlmModel: 'qwen3-vl:8b',
+    // Empty: the app picks the best installed model itself (see src/lib/models.ts)
+    llmModel: '',
+    vlmModel: '',
     analyzeImages: false,
     importanceRules: '',
 }
@@ -79,6 +81,19 @@ export function initDatabase(): Database.Database {
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS conversations (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            folder TEXT NOT NULL DEFAULT '',
+            model TEXT NOT NULL DEFAULT '',
+            messageCount INTEGER NOT NULL DEFAULT 0,
+            createdAt INTEGER NOT NULL,
+            updatedAt INTEGER NOT NULL,
+            data TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_conversations_updated ON conversations(updatedAt);
     `)
 
     // Added in 0.2.0
@@ -199,4 +214,65 @@ export function saveSettings(settings: Partial<GhostSettings>): void {
     if (typeof settings.vlmModel === 'string') stmt.run('vlmModel', settings.vlmModel)
     if (typeof settings.analyzeImages === 'boolean') stmt.run('analyzeImages', String(settings.analyzeImages))
     if (typeof settings.importanceRules === 'string') stmt.run('importanceRules', settings.importanceRules)
+}
+
+// Conversations with the expert
+
+export interface ConversationSummary {
+    id: string
+    title: string
+    /** The folder that was open when the conversation was last continued */
+    folder: string
+    model: string
+    messageCount: number
+    createdAt: number
+    updatedAt: number
+}
+
+export interface Conversation extends ConversationSummary {
+    /** What the window needs to show the conversation again and to continue it, as JSON */
+    data: string
+}
+
+const MAX_CONVERSATION_BYTES = 12 * 1024 * 1024
+const SUMMARY_COLUMNS = 'id, title, folder, model, messageCount, createdAt, updatedAt'
+
+export function listConversations(): ConversationSummary[] {
+    return getDatabase()
+        .prepare(`SELECT ${SUMMARY_COLUMNS} FROM conversations ORDER BY updatedAt DESC LIMIT 500`)
+        .all() as ConversationSummary[]
+}
+
+export function getConversation(id: string): Conversation | null {
+    return (getDatabase().prepare('SELECT * FROM conversations WHERE id = ?').get(id) as Conversation | undefined) || null
+}
+
+export function saveConversation(input: { id: string, title: string, folder: string, model: string, messageCount: number, data: string }): ConversationSummary {
+    if (!/^[\w-]{8,64}$/.test(input.id)) throw new Error('Invalid conversation id')
+    if (input.data.length > MAX_CONVERSATION_BYTES) throw new Error('The conversation is too large to save')
+    const now = Date.now()
+    const title = input.title.trim().slice(0, 200) || 'Untitled'
+    getDatabase().prepare(`
+        INSERT INTO conversations (id, title, folder, model, messageCount, createdAt, updatedAt, data)
+        VALUES (@id, @title, @folder, @model, @messageCount, @now, @now, @data)
+        ON CONFLICT(id) DO UPDATE SET
+            folder = excluded.folder, model = excluded.model, messageCount = excluded.messageCount,
+            updatedAt = excluded.updatedAt, data = excluded.data
+    `).run({ id: input.id, title, folder: input.folder, model: input.model, messageCount: Math.round(input.messageCount) || 0, now, data: input.data })
+    return getDatabase().prepare(`SELECT ${SUMMARY_COLUMNS} FROM conversations WHERE id = ?`).get(input.id) as ConversationSummary
+}
+
+/** The title is only set when a conversation is created, or when the user renames it */
+export function renameConversation(id: string, title: string): boolean {
+    const clean = title.trim().slice(0, 200)
+    if (!clean) return false
+    return getDatabase().prepare('UPDATE conversations SET title = ? WHERE id = ?').run(clean, id).changes > 0
+}
+
+export function deleteConversation(id: string): boolean {
+    return getDatabase().prepare('DELETE FROM conversations WHERE id = ?').run(id).changes > 0
+}
+
+export function clearConversations(): number {
+    return getDatabase().prepare('DELETE FROM conversations').run().changes
 }

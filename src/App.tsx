@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Settings, RefreshCw, FolderOpen, Home, ChevronRight, Palette, Trash2, AlertTriangle, MessagesSquare } from 'lucide-react'
+import { Settings, RefreshCw, FolderOpen, Home, ChevronRight, Palette, Trash2, AlertTriangle } from 'lucide-react'
 import type { ExpertActions, TrashOutcome } from './lib/expertTools'
-import type { Analysis, AppInfo, GhostProgress, Language, OllamaStatus, Preferences, ScanProgress, ScanStats, TreeNode, UpdateInfo } from './types'
+import type { Analysis, AppInfo, GhostProgress, Language, OllamaStatus, Preferences, PullProgress, ScanProgress, ScanStats, TreeNode, UpdateInfo } from './types'
 import { api } from './api'
 import { I18nProvider, resolveLanguage, useT, useLocale } from './i18n'
 import { buildParentMap, findByPath, isInside, pathTo, removeNodes, type ParentMap } from './lib/tree'
@@ -12,6 +12,7 @@ import { DetailsPanel } from './components/DetailsPanel'
 import { SettingsModal } from './components/SettingsModal'
 import { UpdateControl } from './components/UpdateControl'
 import { ExpertChat } from './components/ExpertChat'
+import type { ModelPulls } from './components/ModelPicker'
 import { GhostProgressModal, GhostResultsModal } from './components/GhostModals'
 import { Modal, ToastProvider, useToast } from './components/ui'
 import iconUrl from '../assets/icon.svg'
@@ -79,7 +80,17 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
     const [checkingUpdate, setCheckingUpdate] = useState(false)
 
     const [showSettings, setShowSettings] = useState(false)
-    const [showExpert, setShowExpert] = useState(false)
+    // The conversation panel stays the way it was left, also the next time the app starts
+    const [showExpert, setShowExpertState] = useState(() => localStorage.getItem('expertOpen') === '1')
+    const setShowExpert = useCallback((open: boolean | ((current: boolean) => boolean)) => {
+        setShowExpertState(current => {
+            const next = typeof open === 'function' ? open(current) : open
+            localStorage.setItem('expertOpen', next ? '1' : '0')
+            return next
+        })
+    }, [])
+    const [settingsVersion, setSettingsVersion] = useState(0)
+    const [pullState, setPullState] = useState<Record<string, PullProgress>>({})
     const [pendingTrash, setPendingTrash] = useState<TreeNode[] | null>(null)
     const [trashing, setTrashing] = useState(false)
     const [ghostRunning, setGhostRunning] = useState(false)
@@ -110,10 +121,24 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
         const stopGhost = api.onGhostProgress(setGhostProgress)
         // The main process reports how the download of a new version is going
         const stopUpdate = api.onUpdateState(setUpdate)
+        const stopPull = api.onPullProgress(progress => setPullState(current => ({ ...current, [progress.name]: progress })))
         // The app may stay open for days: keep looking for new versions
         const recheck = setInterval(checkUpdate, 6 * 60 * 60 * 1000)
-        return () => { stopScan(); stopGhost(); stopUpdate(); clearInterval(recheck) }
+        return () => { stopScan(); stopGhost(); stopUpdate(); stopPull(); clearInterval(recheck) }
     }, [])
+
+    // Downloading one of the suggested models, from any of the model menus
+    const pulls = useMemo<ModelPulls>(() => ({
+        state: pullState,
+        start: async (name) => {
+            setPullState(current => ({ ...current, [name]: { name, status: 'starting', percent: 0, done: false } }))
+            const result = await api.pullModel(name).catch((e): PullProgress => ({ name, status: '', percent: 0, done: true, error: String(e) }))
+            setPullState(current => ({ ...current, [name]: result }))
+            await refreshOllama()
+            if (!result.error) toast('success', t('toast.modelReady', { model: name }))
+        },
+        cancel: (name) => { api.cancelPull(name) },
+    }), [pullState, refreshOllama, toast, t])
 
     // Until the user decides, AI analysis is offered exactly when Ollama is there to do it
     const ghostEnabled = preferences.ghostEnabled ?? !!ollama?.installed
@@ -376,7 +401,7 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
             if (modalOpen || view === 'scanning') return
             const target = e.target as HTMLElement
             // Ctrl+E opens and closes the expert from anywhere, also while typing a question
-            if (mod && key === 'e' && view === 'explore' && ghostEnabled) { e.preventDefault(); setShowExpert(open => !open); return }
+            if (mod && key === 'e' && ghostEnabled) { e.preventDefault(); setShowExpert(open => !open); return }
             if (target.closest('input, textarea, select')) return
 
             if (mod && key === 'o') { e.preventDefault(); pickFolder() }
@@ -389,7 +414,7 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
         }
         window.addEventListener('keydown', onKey)
         return () => window.removeEventListener('keydown', onKey)
-    }, [modalOpen, view, selected, rescan, pickFolder, goUp, zoomTo, requestTrash, ghostEnabled])
+    }, [modalOpen, view, selected, rescan, pickFolder, goUp, zoomTo, requestTrash, ghostEnabled, setShowExpert])
 
     useEffect(() => {
         const allow = (e: DragEvent) => e.preventDefault()
@@ -440,6 +465,25 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
                 </div>
             </header>
 
+            <div className="relative flex-1 flex min-h-0">
+            {ghostEnabled && (
+                <ExpertChat
+                    open={showExpert}
+                    onOpenChange={setShowExpert}
+                    scan={tree && viewRoot && view !== 'welcome' ? { root: tree.root, stats: tree.stats, viewRoot, selected } : null}
+                    analyses={analyses}
+                    platform={info.platform}
+                    language={language}
+                    treeVersion={treeVersion}
+                    settingsVersion={settingsVersion}
+                    ollama={ollama}
+                    pulls={pulls}
+                    onReveal={revealFromExpert}
+                    actions={expertActions}
+                    onOpenSettings={() => setShowSettings(true)}
+                />
+            )}
+            <div className="flex-1 flex flex-col min-w-0 min-h-0">
             {view === 'welcome' && (
                 <Welcome
                     info={info}
@@ -488,16 +532,6 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
                                     {colorByImportance ? t('toolbar.colorImportance') : t('toolbar.colorFolder')}
                                 </button>
                             )}
-                            {ghostEnabled && (
-                                <button
-                                    onClick={() => setShowExpert(!showExpert)}
-                                    className={`chip-button ${showExpert ? 'is-active' : ''}`}
-                                    title={t('toolbar.expertHelp')}
-                                    data-testid="open-expert"
-                                >
-                                    <MessagesSquare className="w-3.5 h-3.5" />{t('toolbar.expert')}
-                                </button>
-                            )}
                             <button onClick={rescan} className="chip-button" title={t('toolbar.rescanHelp')} data-testid="rescan">
                                 <RefreshCw className="w-3.5 h-3.5" />{t('toolbar.rescan')}
                             </button>
@@ -507,8 +541,7 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
                         </div>
 
                         {/* Chart */}
-                        {/* On wide windows the chart moves over to stay visible next to the conversation */}
-                        <div className={`flex-1 min-h-0 relative chart-bg p-4 ${showExpert && ghostEnabled ? 'xl:pl-[476px]' : ''}`}>
+                        <div className="flex-1 min-h-0 relative chart-bg p-4">
                             <Sunburst
                                 root={viewRoot}
                                 canGoUp={viewRoot !== tree.root}
@@ -519,24 +552,6 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
                                 onZoom={zoomTo}
                                 onGoUp={goUp}
                             />
-                            {ghostEnabled && (
-                                <ExpertChat
-                                    key={tree.root.path}
-                                    open={showExpert}
-                                    root={tree.root}
-                                    stats={tree.stats}
-                                    viewRoot={viewRoot}
-                                    selected={selected}
-                                    analyses={analyses}
-                                    platform={info.platform}
-                                    language={language}
-                                    treeVersion={treeVersion}
-                                    onClose={() => setShowExpert(false)}
-                                    onReveal={revealFromExpert}
-                                    actions={expertActions}
-                                    onOpenSettings={() => setShowSettings(true)}
-                                />
-                            )}
                             {colorByImportance && (
                                 <div className="absolute left-5 bottom-4 text-[11px] text-slate-400" data-testid="legend">
                                     <div className="h-1.5 w-44 rounded-full" style={{ background: 'linear-gradient(90deg, hsl(0 72% 52%), hsl(75 72% 52%), hsl(150 72% 52%))' }} />
@@ -581,6 +596,8 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
                     />
                 </div>
             )}
+            </div>
+            </div>
 
             {showSettings && (
                 <SettingsModal
@@ -589,12 +606,13 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
                     ghostEnabled={ghostEnabled}
                     ollama={ollama}
                     update={update}
+                    pulls={pulls}
                     checkingUpdate={checkingUpdate}
                     onPreferences={onPreferences}
                     onRefreshOllama={refreshOllama}
                     onCheckUpdate={checkUpdate}
                     onCacheCleared={() => { setAnalyses(new Map()); setColorByImportance(false) }}
-                    onClose={() => setShowSettings(false)}
+                    onClose={() => { setShowSettings(false); setSettingsVersion(v => v + 1) }}
                 />
             )}
 

@@ -7,12 +7,14 @@ const INVOKE_CHANNELS = new Set([
     'folder:pick', 'folder:resolve', 'folder:recent', 'folder:forgetRecent', 'folder:close',
     'scan:start', 'scan:cancel',
     'fs:open', 'fs:reveal', 'fs:preview', 'fs:trash',
-    'ollama:getStatus',
+    'ollama:getStatus', 'ollama:pull', 'ollama:cancelPull',
     'ghost:getSettings', 'ghost:saveSettings', 'ghost:getAnalyses', 'ghost:startScan', 'ghost:cancelScan', 'ghost:clearCache',
     'expert:ask', 'expert:cancel',
+    'chat:list', 'chat:load', 'chat:save', 'chat:rename', 'chat:delete', 'chat:clear',
+    'chat:pickFiles', 'chat:readAttachment', 'chat:describeImage',
 ])
 
-const EVENT_CHANNELS = new Set(['scan:progress', 'ghost:progress', 'update:state', 'expert:delta'])
+const EVENT_CHANNELS = new Set(['scan:progress', 'ghost:progress', 'update:state', 'expert:delta', 'ollama:pullProgress'])
 
 contextBridge.exposeInMainWorld('spacescope', {
     invoke(channel: string, ...args: unknown[]) {
