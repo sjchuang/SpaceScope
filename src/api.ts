@@ -55,7 +55,7 @@ export const api = {
     clearGhostCache: (): Promise<{ count: number }> => invoke('ghost:clearCache'),
     askExpert: (request: { messages: ExpertMessage[], tools: unknown[], context: string, language: string }): Promise<ExpertReply> => invoke('expert:ask', request),
     cancelExpert: (): Promise<void> => invoke('expert:cancel'),
-    onExpertDelta: (listener: (delta: { text?: string, thinking?: boolean }) => void) => window.spacescope.on('expert:delta', listener),
+    onExpertDelta: (listener: (delta: { text?: string, thinking?: boolean, restart?: boolean }) => void) => window.spacescope.on('expert:delta', listener),
     onGhostProgress: (listener: (progress: GhostProgress) => void) => window.spacescope.on('ghost:progress', listener),
 
     pullModel: (name: string): Promise<PullProgress> => invoke('ollama:pull', name),

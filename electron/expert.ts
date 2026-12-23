@@ -43,6 +43,8 @@ export interface ExpertEvents {
     onText: (text: string) => void
     /** The model is reasoning before it answers */
     onThinking: () => void
+    /** What was written so far is void: the model is asked again */
+    onRestart: () => void
 }
 
 // A question may carry attached files (see src/lib/attachments.ts for their budget)
@@ -50,6 +52,19 @@ const MAX_MESSAGE_CHARS = 40000
 const MAX_IMAGES = 5
 const MAX_IMAGE_CHARS = 4 * 1024 * 1024
 const MAX_CONTEXT_CHARS = 8000
+
+// Ollama gives up on the whole reply when a model writes a tool call that is not valid JSON,
+// which small models do with Windows paths: "C:\Users" has a backslash JSON does not allow
+const BAD_TOOL_CALL = /error parsing tool call|invalid character .* in string escape|unexpected end of JSON input/i
+const TOOL_CALL_RETRIES = 2
+
+function toolCallCorrection(detail: string): string {
+    const raw = /raw='([\s\S]*?)', err=/.exec(detail)?.[1]
+    return [
+        'Your last tool call could not be read because its arguments were not valid JSON' + (raw ? `: ${raw.slice(0, 300)}` : '.'),
+        'Make the call again. Write every path with forward slashes, for example "C:/Users/me/Downloads", never with a single backslash.',
+    ].join('\n')
+}
 
 function systemPrompt(request: ExpertRequest): string {
     const language = request.language === 'zh-TW' ? 'Traditional Chinese as used in Taiwan' : 'English'
@@ -62,7 +77,7 @@ function systemPrompt(request: ExpertRequest): string {
 }
 
 /** Only what Ollama needs, with sizes kept in check: the window is not trusted to send sane input */
-function toOllamaMessages(request: ExpertRequest): unknown[] {
+function toOllamaMessages(request: ExpertRequest, correction = ''): unknown[] {
     const messages: unknown[] = [{ role: 'system', content: systemPrompt(request) }]
     for (const message of request.messages) {
         if (!message || typeof message.content !== 'string') continue
@@ -82,6 +97,7 @@ function toOllamaMessages(request: ExpertRequest): unknown[] {
             messages.push({ role: 'tool', content, tool_name: String(message.toolName || '') })
         }
     }
+    if (correction) messages.push({ role: 'system', content: correction })
     return messages
 }
 
@@ -96,14 +112,14 @@ function parseArguments(raw: unknown): Record<string, unknown> {
     return {}
 }
 
-async function streamChat(request: ExpertRequest, withTools: boolean, events: ExpertEvents, signal: AbortSignal) {
+async function streamChat(request: ExpertRequest, withTools: boolean, events: ExpertEvents, signal: AbortSignal, correction = '') {
     const response = await fetch(`${ollamaApiBase()}/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal,
         body: JSON.stringify({
             model: request.model,
-            messages: toOllamaMessages(request),
+            messages: toOllamaMessages(request, correction),
             stream: true,
             ...(withTools && request.tools.length ? { tools: request.tools } : {}),
             // Room for the guide, the scan summary and a few tool results
@@ -166,6 +182,11 @@ export async function askExpert(request: ExpertRequest, events: ExpertEvents, si
         if (result.status === 400 && /does not support tools/i.test(result.detail)) {
             toolsUnsupported = true
             result = await streamChat(request, false, events, signal)
+        }
+        // A tool call the server could not read: say what was wrong and let the model try again
+        for (let attempt = 0; attempt < TOOL_CALL_RETRIES && result.status !== 200 && BAD_TOOL_CALL.test(result.detail); attempt++) {
+            events.onRestart()
+            result = await streamChat(request, !toolsUnsupported, events, signal, toolCallCorrection(result.detail))
         }
         if (result.status === 404) return { ok: false, reason: 'model-missing', message: request.model }
         if (result.status !== 200) return { ok: false, reason: 'error', message: result.detail || `Ollama error ${result.status}` }

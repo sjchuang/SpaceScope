@@ -638,6 +638,19 @@ console.log('\nAsking the data management expert')
         await page.waitForSelector(tid('expert-empty'))
     })
 
+    await step('a tool call the server cannot read is asked for again, not shown as an error', async () => {
+        const before = chat.requests.length
+        await page.fill(tid('expert-input'), 'Use a backslash path, twice')
+        await page.keyboard.press('Enter')
+        await page.waitForSelector(`${tid('expert-answer')}[data-status="done"]`, { timeout: 15000 })
+        const text = await answer.textContent()
+        assert.match(text, /Corrected after: \{"path":"C\\Again"\}/)
+        assert.ok(!text.includes('Half an answer'), 'what was written before the failure is gone')
+        assert.equal(chat.requests.slice(before).filter(r => r.url === '/api/chat').length, 3)
+        await page.click(tid('expert-new'))
+        await page.waitForSelector(tid('expert-empty'))
+    })
+
     await step('asked to go somewhere, the expert navigates the app itself', async () => {
         await page.fill(tid('expert-input'), 'Go to the biggest folder')
         await page.keyboard.press('Enter')

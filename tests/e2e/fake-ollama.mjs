@@ -46,6 +46,22 @@ function chatReply(payload) {
     if (/slow/i.test(last.content || '')) {
         return Array.from({ length: 400 }, (_, i) => ({ message: { role: 'assistant', content: `word${i} ` }, done: false }))
     }
+    // A model that writes a Windows path into a tool call without escaping it: the real server
+    // gives up on the reply with this error, until the model is told what was wrong
+    if (/backslash/i.test(last.content || '') && last.role === 'user') {
+        return [
+            { message: { role: 'assistant', content: 'Half an answer ' }, done: false },
+            { error: `error parsing tool call: raw='{"limit":10,"path":"C\\AppData"}', err=invalid character 'A' in string escape code` },
+        ]
+    }
+    if (last.role === 'system' && /not valid JSON/.test(last.content)) {
+        const asked = messages[messages.length - 2] || {}
+        if (/twice/i.test(asked.content || '') && !chatReply.failedTwice) {
+            chatReply.failedTwice = true
+            return [{ error: `error parsing tool call: raw='{"path":"C\\Again"}', err=invalid character 'A' in string escape code` }]
+        }
+        return say(`Corrected after: ${/arguments were not valid JSON: (.*)/.exec(last.content)?.[1] || 'nothing'}`)
+    }
     // Requests to do something in the app are answered with the matching action tool
     const inside = (name) => root + (root.includes('\\') ? '\\' : '/') + name
     const call = (name, args) => [

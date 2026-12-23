@@ -289,7 +289,8 @@ export function ExpertChat(props: ExpertChatProps) {
         ])
 
         const stopListening = api.onExpertDelta(delta => {
-            if (delta.text) patchLast(entry => ({ ...entry, text: entry.text + delta.text, thinking: false }))
+            if (delta.restart) patchLast(entry => ({ ...entry, text: '' }))
+            else if (delta.text) patchLast(entry => ({ ...entry, text: entry.text + delta.text, thinking: false }))
             else if (delta.thinking) patchLast(entry => entry.thinking ? entry : { ...entry, thinking: true })
         })
 

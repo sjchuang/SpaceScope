@@ -686,6 +686,7 @@ function registerIpcHandlers(): void {
             }, {
                 onText: (text) => send('expert:delta', { text }),
                 onThinking: () => send('expert:delta', { thinking: true }),
+                onRestart: () => send('expert:delta', { restart: true }),
             }, controller.signal)
         } finally {
             if (activeExpert === controller) activeExpert = null

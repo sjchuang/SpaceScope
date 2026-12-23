@@ -37,7 +37,7 @@ export interface ExpertActions {
     colorBy: (mode: 'folder' | 'importance') => boolean
 }
 
-const optionalPath = { type: 'string', description: 'Full path of a folder inside the scan. Leave out for the whole scanned folder.' }
+const optionalPath = { type: 'string', description: 'Full path of a folder inside the scan, written with forward slashes (C:/Users/me). Leave out for the whole scanned folder.' }
 
 /** Tool definitions in the format Ollama expects */
 export const EXPERT_TOOLS = [
