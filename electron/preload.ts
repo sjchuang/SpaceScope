@@ -9,9 +9,10 @@ const INVOKE_CHANNELS = new Set([
     'fs:open', 'fs:reveal', 'fs:preview', 'fs:trash',
     'ollama:getStatus',
     'ghost:getSettings', 'ghost:saveSettings', 'ghost:getAnalyses', 'ghost:startScan', 'ghost:cancelScan', 'ghost:clearCache',
+    'expert:ask', 'expert:cancel',
 ])
 
-const EVENT_CHANNELS = new Set(['scan:progress', 'ghost:progress', 'update:state'])
+const EVENT_CHANNELS = new Set(['scan:progress', 'ghost:progress', 'update:state', 'expert:delta'])
 
 contextBridge.exposeInMainWorld('spacescope', {
     invoke(channel: string, ...args: unknown[]) {

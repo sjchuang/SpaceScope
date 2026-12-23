@@ -67,6 +67,23 @@ export interface OllamaStatus {
     models: { name: string, size: number, vision: boolean }[]
 }
 
+export interface ExpertToolCall {
+    name: string
+    arguments: Record<string, unknown>
+}
+
+/** A message as the language model sees it */
+export interface ExpertMessage {
+    role: 'user' | 'assistant' | 'tool'
+    content: string
+    toolCalls?: ExpertToolCall[]
+    toolName?: string
+}
+
+export type ExpertReply =
+    | { ok: true, content: string, toolCalls: ExpertToolCall[], toolsUnsupported: boolean }
+    | { ok: false, reason: 'ollama-not-running' | 'model-missing' | 'cancelled' | 'error', message?: string }
+
 export interface UpdateInfo {
     currentVersion: string
     latestVersion: string | null

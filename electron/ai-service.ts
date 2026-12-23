@@ -20,6 +20,9 @@ function ollamaApiUrl(): string {
 
 const OLLAMA_API = ollamaApiUrl()
 
+/** Where Ollama listens, for the other parts of the app that talk to it */
+export const ollamaApiBase = (): string => OLLAMA_API
+
 export interface OllamaResponse {
     model: string
     response: string

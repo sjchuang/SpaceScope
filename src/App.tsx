@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Settings, RefreshCw, FolderOpen, Home, ChevronRight, Palette, Trash2, AlertTriangle } from 'lucide-react'
+import { Settings, RefreshCw, FolderOpen, Home, ChevronRight, Palette, Trash2, AlertTriangle, MessagesSquare } from 'lucide-react'
 import type { Analysis, AppInfo, GhostProgress, Language, OllamaStatus, Preferences, ScanProgress, ScanStats, TreeNode, UpdateInfo } from './types'
 import { api } from './api'
 import { I18nProvider, resolveLanguage, useT, useLocale } from './i18n'
@@ -10,6 +10,7 @@ import { Welcome, ScanOverlay } from './components/Welcome'
 import { DetailsPanel } from './components/DetailsPanel'
 import { SettingsModal } from './components/SettingsModal'
 import { UpdateControl } from './components/UpdateControl'
+import { ExpertChat } from './components/ExpertChat'
 import { GhostProgressModal, GhostResultsModal } from './components/GhostModals'
 import { Modal, ToastProvider, useToast } from './components/ui'
 import iconUrl from '../assets/icon.svg'
@@ -75,6 +76,7 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
     const [checkingUpdate, setCheckingUpdate] = useState(false)
 
     const [showSettings, setShowSettings] = useState(false)
+    const [showExpert, setShowExpert] = useState(false)
     const [pendingTrash, setPendingTrash] = useState<TreeNode[] | null>(null)
     const [trashing, setTrashing] = useState(false)
     const [ghostRunning, setGhostRunning] = useState(false)
@@ -306,6 +308,15 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
         setGhostResults(null)
     }
 
+    // A path in one of the expert's answers was clicked: show that item, and keep the conversation open
+    const revealFromExpert = useCallback((node: TreeNode) => {
+        if (!tree) return
+        const parent = tree.parents.get(node)
+        if (!parent) { setViewRoot(tree.root); setSelected(null); return }
+        setViewRoot(parent)
+        setSelected(node)
+    }, [tree])
+
     // ----- Keyboard and drag & drop -------------------------------------------------------
 
     useEffect(() => {
@@ -320,6 +331,8 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
             }
             if (modalOpen || view === 'scanning') return
             const target = e.target as HTMLElement
+            // Ctrl+E opens and closes the expert from anywhere, also while typing a question
+            if (mod && key === 'e' && view === 'explore' && ghostEnabled) { e.preventDefault(); setShowExpert(open => !open); return }
             if (target.closest('input, textarea, select')) return
 
             if (mod && key === 'o') { e.preventDefault(); pickFolder() }
@@ -332,7 +345,7 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
         }
         window.addEventListener('keydown', onKey)
         return () => window.removeEventListener('keydown', onKey)
-    }, [modalOpen, view, selected, rescan, pickFolder, goUp, zoomTo, requestTrash])
+    }, [modalOpen, view, selected, rescan, pickFolder, goUp, zoomTo, requestTrash, ghostEnabled])
 
     useEffect(() => {
         const allow = (e: DragEvent) => e.preventDefault()
@@ -431,6 +444,16 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
                                     {colorByImportance ? t('toolbar.colorImportance') : t('toolbar.colorFolder')}
                                 </button>
                             )}
+                            {ghostEnabled && (
+                                <button
+                                    onClick={() => setShowExpert(!showExpert)}
+                                    className={`chip-button ${showExpert ? 'is-active' : ''}`}
+                                    title={t('toolbar.expertHelp')}
+                                    data-testid="open-expert"
+                                >
+                                    <MessagesSquare className="w-3.5 h-3.5" />{t('toolbar.expert')}
+                                </button>
+                            )}
                             <button onClick={rescan} className="chip-button" title={t('toolbar.rescanHelp')} data-testid="rescan">
                                 <RefreshCw className="w-3.5 h-3.5" />{t('toolbar.rescan')}
                             </button>
@@ -440,7 +463,8 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
                         </div>
 
                         {/* Chart */}
-                        <div className="flex-1 min-h-0 relative chart-bg p-4">
+                        {/* On wide windows the chart moves over to stay visible next to the conversation */}
+                        <div className={`flex-1 min-h-0 relative chart-bg p-4 ${showExpert && ghostEnabled ? 'xl:pl-[476px]' : ''}`}>
                             <Sunburst
                                 root={viewRoot}
                                 canGoUp={viewRoot !== tree.root}
@@ -451,6 +475,23 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
                                 onZoom={zoomTo}
                                 onGoUp={goUp}
                             />
+                            {ghostEnabled && (
+                                <ExpertChat
+                                    key={tree.root.path}
+                                    open={showExpert}
+                                    root={tree.root}
+                                    stats={tree.stats}
+                                    viewRoot={viewRoot}
+                                    selected={selected}
+                                    analyses={analyses}
+                                    platform={info.platform}
+                                    language={language}
+                                    treeVersion={treeVersion}
+                                    onClose={() => setShowExpert(false)}
+                                    onReveal={revealFromExpert}
+                                    onOpenSettings={() => setShowSettings(true)}
+                                />
+                            )}
                             {colorByImportance && (
                                 <div className="absolute left-5 bottom-4 text-[11px] text-slate-400" data-testid="legend">
                                     <div className="h-1.5 w-44 rounded-full" style={{ background: 'linear-gradient(90deg, hsl(0 72% 52%), hsl(75 72% 52%), hsl(150 72% 52%))' }} />

@@ -12,6 +12,7 @@ import {
     clearAllAnalyses, getSettings, saveSettings, type GhostSettings, type FileAnalysis,
 } from './database'
 import { getFileCategory, quickAssess, judgeItem, describeImage, getOllamaStatus, type ItemFacts } from './ai-service'
+import { askExpert, type ExpertRequest, type ExpertReply } from './expert'
 import { createUpdater, type Updater, type UpdateProgress } from './updater'
 import { isNewerVersion, isInsidePath, mapWithConcurrency, looksBinary } from './util'
 // Bundled by esbuild, so the version is correct even when run as `electron dist-electron/main.js`
@@ -35,6 +36,7 @@ let updater: Updater | null = null
 let scannedRoot: string | null = null
 let activeScan: { cancelled: boolean } | null = null
 let activeGhostScan: { cancelled: boolean } | null = null
+let activeExpert: AbortController | null = null
 
 interface Preferences {
     language: 'auto' | 'en' | 'zh-TW'
@@ -595,6 +597,43 @@ function registerIpcHandlers(): void {
     })
 
     ipcMain.handle('ghost:clearCache', () => ({ count: clearAllAnalyses() }))
+
+    // The data management expert ------------------------------------------------------------
+
+    ipcMain.handle('expert:ask', async (_, request: Partial<ExpertRequest>): Promise<ExpertReply> => {
+        activeExpert?.abort()
+        const controller = new AbortController()
+        activeExpert = controller
+        try {
+            const model = getSettings().llmModel
+            if (!model) return { ok: false, reason: 'model-missing', message: '' }
+            let context = typeof request.context === 'string' ? request.context : ''
+            // How full the drive is matters for advice, and only this side can find out
+            if (scannedRoot) {
+                try {
+                    const volume = await fs.statfs(scannedRoot)
+                    const total = volume.blocks * volume.bsize
+                    const free = volume.bavail * volume.bsize
+                    const gb = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(1)} GB`
+                    if (total > 0) context += `\nThe drive this folder is on has ${gb(free)} free of ${gb(total)} (${Math.round((1 - free / total) * 100)}% full).`
+                } catch { /* not every file system reports this */ }
+            }
+            return await askExpert({
+                model,
+                messages: Array.isArray(request.messages) ? request.messages.slice(-40) : [],
+                tools: Array.isArray(request.tools) ? request.tools : [],
+                context,
+                language: request.language === 'zh-TW' ? 'zh-TW' : 'en',
+            }, {
+                onText: (text) => send('expert:delta', { text }),
+                onThinking: () => send('expert:delta', { thinking: true }),
+            }, controller.signal)
+        } finally {
+            if (activeExpert === controller) activeExpert = null
+        }
+    })
+
+    ipcMain.handle('expert:cancel', () => { activeExpert?.abort() })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -622,6 +661,7 @@ if (!app.requestSingleInstanceLock()) {
     app.on('will-quit', () => {
         if (activeScan) activeScan.cancelled = true
         if (activeGhostScan) activeGhostScan.cancelled = true
+        activeExpert?.abort()
         closeDatabase()
     })
 

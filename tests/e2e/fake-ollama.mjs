@@ -18,6 +18,41 @@ function judge(prompt) {
     return { category: 'unknown', summary: `Nothing known about ${name}.`, score: 55 }
 }
 
+/**
+ * The expert's side of a conversation. With tools on offer it first asks to look inside the
+ * scanned folder, then answers from what came back, naming the biggest entry as a path.
+ */
+function chatReply(payload) {
+    const messages = payload.messages || []
+    const last = messages[messages.length - 1] || {}
+    const system = messages.find(m => m.role === 'system')?.content || ''
+    const root = /^Scanned folder: (.*?) \u2014 /m.exec(system)?.[1] || ''
+    const say = (text) => [
+        { message: { role: 'assistant', content: '', thinking: 'Let me see.' }, done: false },
+        ...text.match(/[\s\S]{1,12}/g).map(piece => ({ message: { role: 'assistant', content: piece }, done: false })),
+        { message: { role: 'assistant', content: '' }, done: true },
+    ]
+    // A model that thinks and then stops without writing anything, until it is asked again
+    if (/quiet/i.test(last.content || '')) {
+        return [{ message: { role: 'assistant', content: '', thinking: 'Hmm.' }, done: false }, { message: { role: 'assistant', content: '' }, done: true }]
+    }
+    if (/slow/i.test(last.content || '')) {
+        return Array.from({ length: 400 }, (_, i) => ({ message: { role: 'assistant', content: `word${i} ` }, done: false }))
+    }
+    if (payload.tools?.length && last.role === 'user' && !/Now write your answer/.test(last.content)) {
+        return [
+            { message: { role: 'assistant', content: '', tool_calls: [{ function: { name: 'list_folder', arguments: { path: root } } }] }, done: false },
+            { message: { role: 'assistant', content: '' }, done: true },
+        ]
+    }
+    if (last.role === 'tool') {
+        const biggest = /^- (.*?) \| ([\d.]+ \w+)/m.exec(last.content) || []
+        const item = (biggest[1] || '').replace(/[\\/]$/, '')
+        return say(`**${item.split(/[\\/]/).pop()}** takes the most space.\n\n- \`${item}\` holds ${biggest[2]}\n- Nothing else comes close\n\n| Item | Size |\n|---|---|\n| top | ${biggest[2]} |`)
+    }
+    return say(`You asked: ${last.content}`)
+}
+
 /** Start the fake server. `failFor` makes generate calls for matching item names fail. */
 export function startFakeOllama({ failFor = null } = {}) {
     const requests = []
@@ -48,6 +83,20 @@ export function startFakeOllama({ failFor = null } = {}) {
                 if (payload.images) return send(200, { response: 'A photo of a colourful chart icon.' })
                 if (failFor && failFor.test(payload.prompt)) return send(500, { error: 'model exploded' })
                 return send(200, { response: JSON.stringify(judge(payload.prompt)) })
+            }
+            if (req.url === '/api/chat') {
+                // Like real models that were not trained to call tools
+                if (payload.tools?.length && payload.model?.includes('vlm')) return send(400, { error: `registry.ollama.ai/library/${payload.model} does not support tools` })
+                // Newline-delimited JSON, a piece at a time, like the real server streams it
+                const lines = chatReply(payload)
+                res.writeHead(200, { 'Content-Type': 'application/x-ndjson' })
+                let i = 0
+                const next = () => {
+                    if (i >= lines.length) return res.end()
+                    res.write(JSON.stringify(lines[i++]) + '\n')
+                    setTimeout(next, 15)
+                }
+                return next()
             }
             send(404, { error: 'not found' })
         })

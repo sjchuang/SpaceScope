@@ -10,7 +10,7 @@
 
 ### See where the space went
 - **Sunburst chart** of any folder or drive: every ring is one level deeper, every slice is sized by what it holds
-- **Fast scanning** with live progress and a cancel button (about 290,000 files in 17 seconds on an SSD)
+- **Fast scanning** with live progress and a cancel button. On Windows a native scanner reads sizes straight from the folder listings: a whole drive with a million files takes about 5 seconds on an SSD
 - **Hidden files are counted**, links are not followed, and folders that cannot be read are reported instead of silently ignored
 - **Contents list** sorted by size next to the chart, plus a **Largest files** tab for the whole folder
 - **Look inside** any folder with a double-click; breadcrumbs, the chart centre and Backspace take you back up
@@ -37,11 +37,20 @@ SpaceScope can ask a language model running on your own computer through [Ollama
 - Add **your own rules** in plain words, for example "Anything under Clients is important"
 - Results are remembered until the file changes
 
+### Talk to a data management expert
+Open **Ask the expert** to have a conversation about the folder you scanned, with the same local model.
+
+- Ask in your own words: *What is taking up the most space? What can I safely delete? Are there duplicates? How should I organise this?*
+- The expert **looks things up in your scan** before it answers: it can list folders, find the largest or oldest files, search by name or type, add up file types, spot likely duplicates and read the start of a text file
+- Paths in its answers are **links**: click one to jump to that item in the chart
+- It can only read. Deleting stays with you, and always goes through the Recycle Bin / Trash
+- It follows its own guide ([SKILL.md](electron/skills/data-expert/SKILL.md)), which you can read and adapt
+
 ### Everyday comfort
 - **English and Traditional Chinese (繁體中文)**, following the system language by default
 - Reopens the last folder on start and remembers recent folders
 - Drag a folder onto the window to scan it
-- A button appears in the title bar when a newer release is available
+- **Updates itself** on Windows: new versions download in the background and install with one click
 - Runs on **Windows, macOS and Linux**
 
 ### Keyboard shortcuts
@@ -53,6 +62,7 @@ SpaceScope can ask a language model running on your own computer through [Ollama
 | `Enter` | Look inside the selected folder |
 | `Backspace` | Go up one level |
 | `Delete` | Move the selected item to the Recycle Bin / Trash |
+| `Ctrl/⌘ + E` | Ask the expert |
 | `Ctrl/⌘ + ,` | Settings |
 | `Esc` | Close a dialog or clear the selection |
 
@@ -193,6 +203,7 @@ git push origin v0.2.0
 2. **Explore**: hover for details, click to select, double-click a folder to look inside, click the centre to go back up
 3. **Clean up**: select an item and press **Delete**; it goes to the Recycle Bin / Trash after you confirm
 4. **Ask the AI** (optional): start Ollama, press **Analyze with AI**, then review the cleanup suggestions. Models, image analysis and your own rules are in **Settings**
+5. **Ask the expert** (optional): press **Ask the expert** in the toolbar and type a question about what you see
 
 > AI scores are advice from a language model, not a guarantee. Deleted items go to the Recycle Bin / Trash, so a mistake can be undone.
 
@@ -203,14 +214,19 @@ SpaceScope/
 ├── electron/
 │   ├── main.ts          # Main process: window, IPC, file operations
 │   ├── preload.ts       # The only bridge between the page and the main process
-│   ├── scanner.ts       # File system scanner
+│   ├── scanner.ts       # File system scanner (JavaScript, all systems)
+│   ├── scanner-native.ts # Reads the result of the fast Windows scanner
+│   ├── expert.ts        # Conversation with the data management expert
+│   ├── updater.ts       # In-app updates
 │   ├── database.ts      # SQLite: saved AI results, settings, app state
 │   ├── ai-service.ts    # Ollama integration and judging
-│   └── skills/          # The judging guide given to the language model
+│   └── skills/          # The guides given to the language model
+├── native/
+│   └── scan-helper.cs   # Fast Windows scanner, built with the C# compiler that ships with Windows
 ├── src/
 │   ├── App.tsx          # Application shell
 │   ├── components/      # Chart, details panel, dialogs
-│   ├── lib/             # Formatting and tree helpers
+│   ├── lib/             # Formatting, tree helpers and the expert's lookup tools
 │   └── i18n.tsx         # English and Traditional Chinese strings
 ├── tests/               # Unit and end-to-end tests
 ├── assets/              # Icon and screenshots

@@ -394,6 +394,130 @@ console.log('\nWhen the AI side misbehaves')
 }
 
 // -------------------------------------------------------------------------------------------
+console.log('\nAsking the data management expert')
+// -------------------------------------------------------------------------------------------
+{
+    const folder = createFixture()
+    const chat = await startFakeOllama()
+    const { app, page, problems } = await launchApp({ pick: folder, env: { OLLAMA_HOST: chat.url, SPACESCOPE_E2E_TRASH: trashDir } })
+    const answer = page.locator(tid('expert-answer')).last()
+
+    await step('the expert opens next to the chart and suggests questions', async () => {
+        await page.click(tid('pick-folder'))
+        await waitForExplore(page)
+        await page.click(tid('open-settings'))
+        await page.waitForSelector(tid('ollama-status'))
+        if ((await page.getAttribute('[role="switch"]', 'aria-checked')) !== 'true') await page.locator('[role="switch"]').first().click()
+        await page.selectOption(tid('llm-model'), 'test-llm:1b')
+        await page.keyboard.press('Escape')
+        await page.click(tid('open-expert'))
+        await page.waitForSelector(tid('expert'))
+        assert.equal(await page.locator(tid('expert-suggestion')).count(), 4)
+        assert.match(await page.textContent(tid('expert-model')), /test-llm:1b/)
+        await shot(page, 'expert-empty')
+    })
+
+    await step('a question is answered from the scan: the expert looks things up first', async () => {
+        await page.locator(tid('expert-suggestion')).first().click()
+        await page.waitForSelector(`${tid('expert-answer')}[data-status="done"]`, { timeout: 15000 })
+        assert.equal(await page.textContent(tid('expert-question')), 'What is taking up the most space here?')
+        assert.match(await page.locator(tid('expert-step')).first().textContent(), /Looked inside .*spacescope-fixture/)
+        assert.match(await answer.textContent(), /media takes the most space/)
+        assert.equal(await answer.locator('table').count(), 1, 'tables in answers are drawn as tables')
+        assert.equal(await answer.locator('strong').count(), 1)
+
+        // What the model was sent: the guide, a summary of the scan, the tools and the tool result
+        const calls = chat.requests.filter(r => r.url === '/api/chat').map(r => r.payload)
+        assert.equal(calls.length, 2)
+        assert.equal(calls[0].model, 'test-llm:1b')
+        assert.match(calls[0].messages[0].content, /You are a data management expert/)
+        assert.match(calls[0].messages[0].content, /Scanned folder: .* 632 files and 13 folders/)
+        assert.ok(calls[0].tools.some(tool => tool.function.name === 'possible_duplicates'))
+        const toolResult = calls[1].messages[calls[1].messages.length - 1]
+        assert.equal(toolResult.role, 'tool')
+        assert.match(toolResult.content, /media.*5\.49 MB/)
+        await shot(page, 'expert-answer')
+    })
+
+    await step('a path in an answer is a link that shows the item', async () => {
+        await page.locator(tid('expert-path')).first().click()
+        assert.equal(await page.textContent(tid('details-name')), 'media')
+        assert.ok(await page.isVisible(tid('expert')), 'the conversation stays open')
+    })
+
+    await step('typed questions work with Enter, and a long answer can be stopped', async () => {
+        await page.fill(tid('expert-input'), 'Is this the second question?')
+        await page.keyboard.press('Enter')
+        await page.waitForFunction(sel => document.querySelectorAll(sel).length === 2, `${tid('expert-answer')}[data-status="done"]`, { timeout: 15000 })
+        assert.equal(await page.locator(tid('expert-question')).count(), 2)
+
+        await page.fill(tid('expert-input'), 'Please be slow')
+        await page.keyboard.press('Enter')
+        await page.waitForSelector(tid('expert-stop'))
+        await page.waitForFunction(sel => [...document.querySelectorAll(sel)].pop()?.textContent?.includes('word3'), tid('expert-answer'))
+        await page.click(tid('expert-stop'))
+        await page.waitForSelector(`${tid('expert-answer')}[data-status="stopped"]`)
+        assert.ok(!(await answer.textContent()).includes('word399'), 'the answer was cut short')
+        await page.waitForSelector(tid('expert-send'))
+    })
+
+    await step('a model that stops without answering is asked once more', async () => {
+        const before = chat.requests.length
+        await page.fill(tid('expert-input'), 'Stay quiet')
+        await page.keyboard.press('Enter')
+        await page.waitForFunction(sel => document.querySelectorAll(sel).length === 3, `${tid('expert-answer')}[data-status="done"]`, { timeout: 15000 })
+        assert.match(await answer.textContent(), /You asked: Now write your answer/)
+        assert.equal(chat.requests.slice(before).filter(r => r.url === '/api/chat').length, 2)
+        // The reminder is not shown, and is gone from what the model sees next time
+        assert.equal(await page.locator(tid('expert-question')).count(), 4)
+        await page.fill(tid('expert-input'), 'And now?')
+        await page.keyboard.press('Enter')
+        await page.waitForFunction(sel => document.querySelectorAll(sel).length === 4, `${tid('expert-answer')}[data-status="done"]`, { timeout: 15000 })
+        const sent = chat.requests[chat.requests.length - 1].payload.messages.filter(m => m.role === 'user').map(m => m.content)
+        assert.ok(!sent.some(content => /Now write your answer/.test(content)))
+    })
+
+    await step('the conversation survives closing the panel, and can be started over', async () => {
+        await page.keyboard.press('Escape')
+        await page.waitForSelector(tid('expert'), { state: 'detached' })
+        await page.keyboard.press('Control+e')
+        await page.waitForSelector(tid('expert'))
+        assert.equal(await page.locator(tid('expert-question')).count(), 5)
+        await page.click(tid('expert-new'))
+        await page.waitForSelector(tid('expert-empty'))
+    })
+
+    await step('a model that cannot use tools still answers, from the summary of the scan', async () => {
+        await page.click(tid('open-settings'))
+        await page.waitForSelector(tid('ollama-status'))
+        await page.selectOption(tid('llm-model'), 'test-vlm:2b')
+        await page.keyboard.press('Escape')
+        const before = chat.requests.length
+        await page.fill(tid('expert-input'), 'No tools for you')
+        await page.keyboard.press('Enter')
+        await page.waitForSelector(`${tid('expert-answer')}[data-status="done"]`, { timeout: 15000 })
+        assert.match(await answer.textContent(), /You asked: No tools for you/)
+        const calls = chat.requests.slice(before).filter(r => r.url === '/api/chat').map(r => r.payload)
+        assert.equal(calls.length, 2, 'refused once with tools, then asked again without')
+        assert.ok(calls[0].tools?.length && !calls[1].tools)
+        assert.match(calls[1].messages[0].content, /Scanned folder: /)
+        await page.click(tid('expert-new'))
+    })
+
+    await step('when Ollama stops, the expert says so instead of hanging', async () => {
+        await chat.close()
+        await page.fill(tid('expert-input'), 'Anyone there?')
+        await page.keyboard.press('Enter')
+        await page.waitForSelector(tid('expert-problem'), { timeout: 15000 })
+        assert.match(await page.textContent(tid('expert-problem')), /Ollama is not running/)
+        assert.deepEqual(problems.filter(p => !/ERR_CONNECTION_REFUSED/.test(p)), [])
+        assert.equal(await closeApp(app, page), 'clean')
+    })
+
+    removeDir(folder)
+}
+
+// -------------------------------------------------------------------------------------------
 console.log('\nSmall window')
 // -------------------------------------------------------------------------------------------
 {

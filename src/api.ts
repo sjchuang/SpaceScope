@@ -1,6 +1,6 @@
 import type {
     AppInfo, Preferences, UpdateInfo, ScanResponse, ScanProgress, PreviewResult, TrashResult,
-    OllamaStatus, GhostSettings, Analysis, GhostScanResponse, GhostProgress,
+    OllamaStatus, GhostSettings, Analysis, GhostScanResponse, GhostProgress, ExpertMessage, ExpertReply,
 } from './types'
 import { unpackTree } from './lib/treeCodec'
 
@@ -51,5 +51,8 @@ export const api = {
     startGhostScan: (dirPath: string, language: string): Promise<GhostScanResponse> => invoke('ghost:startScan', dirPath, language),
     cancelGhostScan: (): Promise<void> => invoke('ghost:cancelScan'),
     clearGhostCache: (): Promise<{ count: number }> => invoke('ghost:clearCache'),
+    askExpert: (request: { messages: ExpertMessage[], tools: unknown[], context: string, language: string }): Promise<ExpertReply> => invoke('expert:ask', request),
+    cancelExpert: (): Promise<void> => invoke('expert:cancel'),
+    onExpertDelta: (listener: (delta: { text?: string, thinking?: boolean }) => void) => window.spacescope.on('expert:delta', listener),
     onGhostProgress: (listener: (progress: GhostProgress) => void) => window.spacescope.on('ghost:progress', listener),
 }
