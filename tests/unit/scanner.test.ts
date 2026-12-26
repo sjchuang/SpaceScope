@@ -152,3 +152,104 @@ describe.each(scanners)('%s', (_name, scan) => {
         expect(path.basename(driveRoot)).toBe('')
     })
 })
+
+// Used where every file has to be asked for its size (Linux, macOS): see isReusable
+describe('scanning again with the last result at hand', () => {
+    const scan = scanDirectory
+
+    /** The earlier result, as if that scan had been made long enough ago to be trusted */
+    const earlier = (tree: DirectoryNode) => ({ root: tree, scannedAt: Date.now() + 60_000 })
+    const again = (previous: DirectoryNode) => scan(root, { previous: earlier(previous), trustFileSystem: true })
+    /** Order among equal sizes is not part of the result */
+    const shape = (node: ScanNode): unknown => node.type === 'directory'
+        ? { ...node, children: [...node.children].sort((x, y) => x.name.localeCompare(y.name)).map(shape) }
+        : node
+
+    it('scanning again reuses unchanged folders and finds the same tree', async () => {
+        write('a.bin', 1000)
+        write('sub/b.bin', 2000)
+        write('sub/deeper/c.bin', 3000)
+        write('other/d.bin', 4000)
+        const first = await scan(root)
+        const second = await again(first.root)
+
+        expect(shape(second.root)).toEqual(shape(first.root))
+        expect(second.stats.files).toBe(4)
+        expect(second.stats.dirs).toBe(first.stats.dirs)
+        expect(second.stats.bytes).toBe(10000)
+        expect(second.stats.reusedDirs).toBeGreaterThan(0)
+        expect((await scan(root)).stats.reusedDirs || 0).toBe(0)
+    })
+
+    it('scanning again sees what was added, removed and renamed, at any depth', async () => {
+        write('a.bin', 1000)
+        write('sub/b.bin', 2000)
+        write('sub/deeper/c.bin', 3000)
+        write('sub/deeper/gone.bin', 500)
+        write('other/d.bin', 4000)
+        write('other/old-name.bin', 700)
+        write('untouched/e.bin', 50)
+        const first = await scan(root)
+
+        // File systems stamp times with a coarse clock: a change in the very instant of the scan
+        // is what the two-second margin is for, and this test leaves that margin out
+        await new Promise(resolve => setTimeout(resolve, 60))
+        write('sub/deeper/new.bin', 111)
+        fs.rmSync(path.join(root, 'sub/deeper/gone.bin'))
+        fs.renameSync(path.join(root, 'other/old-name.bin'), path.join(root, 'other/new-name.bin'))
+        write('brand/new/folder/f.bin', 222)
+
+        const quick = await again(first.root)
+        const full = await scan(root)
+        expect(shape(quick.root)).toEqual(shape(full.root))
+        expect(quick.stats.files).toBe(full.stats.files)
+        expect(quick.stats.bytes).toBe(full.stats.bytes)
+        expect(quick.stats.dirs).toBe(full.stats.dirs)
+        // The folder nothing happened in was not read again
+        expect(quick.stats.reusedDirs).toBeGreaterThan(0)
+    })
+
+    it('scanning again keeps the merged small files of a crowded folder', async () => {
+        for (let i = 0; i < 12; i++) write(`crowd/f${String(i).padStart(2, '0')}.bin`, 100 + i)
+        const options = { maxFilesPerDirectory: 5 }
+        const first = await scan(root, options)
+        const second = await scan(root, { ...options, previous: earlier(first.root), trustFileSystem: true })
+        expect(shape(second.root)).toEqual(shape(first.root))
+        expect(second.stats.files).toBe(12)
+        expect(second.root.fileCount).toBe(12)
+    })
+
+    it('a folder changed in the moments around the last scan is read again', async () => {
+        write('sub/b.bin', 2000)
+        const first = await scan(root)
+        // The scan and a later change could carry the same time: nothing that recent is trusted
+        const second = await scan(root, { previous: { root: first.root, scannedAt: Date.now() }, trustFileSystem: true })
+        expect(second.stats.reusedDirs || 0).toBe(0)
+        expect(second.root.size).toBe(2000)
+    })
+
+    it('the last result of another folder is not used', async () => {
+        write('sub/b.bin', 2000)
+        const first = await scan(root)
+        const elsewhere = { ...first.root, path: first.root.path + '-other' }
+        const second = await scan(root, { previous: earlier(elsewhere), trustFileSystem: true })
+        expect(second.stats.reusedDirs || 0).toBe(0)
+    })
+
+    it('a file rewritten in place keeps its old size until a full scan: the price of the speed', async () => {
+        write('sub/grows.bin', 100)
+        const first = await scan(root)
+        fs.writeFileSync(path.join(root, 'sub/grows.bin'), Buffer.alloc(900, 1))
+        expect((await again(first.root)).root.size).toBe(100)
+        expect((await scan(root)).root.size).toBe(900)
+    })
+
+    it('the native Windows scanner does not take part: it reads everything, and is as fast', async () => {
+        if (process.platform !== 'win32') return
+        write('sub/b.bin', 2000)
+        const first = await scanWithHelper(HELPER, root)
+        const second = await scanWithHelper(HELPER, root, { previous: earlier(first.root), trustFileSystem: true })
+        expect(second.stats.reusedDirs || 0).toBe(0)
+        expect(second.root.size).toBe(2000)
+    })
+})

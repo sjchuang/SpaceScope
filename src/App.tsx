@@ -146,7 +146,7 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
 
     // ----- Scanning -----------------------------------------------------------------------
 
-    const openFolder = useCallback(async (folder: string, restoreView?: string) => {
+    const openFolder = useCallback(async (folder: string, restoreView?: string, full = false) => {
         const token = ++scanToken.current
         const previous = view
         setScanPath(folder)
@@ -155,7 +155,7 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
 
         let response
         try {
-            response = await api.startScan(folder)
+            response = await api.startScan(folder, full)
         } catch (e) {
             response = { ok: false as const, reason: 'error' as const, message: String(e) }
         }
@@ -206,8 +206,9 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
         setView(tree ? 'explore' : 'welcome')
     }, [tree])
 
-    const rescan = useCallback(() => {
-        if (tree) openFolder(tree.root.path, viewRoot?.path)
+    /** `full` reads every folder again instead of trusting the ones that look unchanged */
+    const rescan = useCallback((full = false) => {
+        if (tree) openFolder(tree.root.path, viewRoot?.path, full)
     }, [tree, viewRoot, openFolder])
 
     const closeFolder = useCallback(() => {
@@ -397,7 +398,7 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
             // Never let the page reload itself: that would throw away the scan
             if (e.key === 'F5' || (mod && key === 'r')) {
                 e.preventDefault()
-                if (!modalOpen && view === 'explore') rescan()
+                if (!modalOpen && view === 'explore') rescan(e.shiftKey)
                 return
             }
             if (modalOpen || view === 'scanning') return
@@ -535,7 +536,7 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
                                     {colorByImportance ? t('toolbar.colorImportance') : t('toolbar.colorFolder')}
                                 </button>
                             )}
-                            <button onClick={rescan} className="chip-button" title={t('toolbar.rescanHelp')} data-testid="rescan">
+                            <button onClick={e => rescan(e.shiftKey)} className="chip-button" title={t(info.platform === 'win32' && !tree.stats.reusedDirs ? 'toolbar.rescanHelp' : 'toolbar.rescanHelpQuick')} data-testid="rescan">
                                 <RefreshCw className="w-3.5 h-3.5" />{t('toolbar.rescan')}
                             </button>
                             <button onClick={pickFolder} className="chip-button" title={t('toolbar.openHelp')}>
@@ -572,6 +573,11 @@ function Shell({ info, preferences, language, onPreferences }: ShellProps) {
                                     folders: formatNumber(tree.stats.dirs, locale),
                                     time: formatDuration(tree.stats.durationMs),
                                 })}
+                                {!!tree.stats.reusedDirs && (
+                                    <span className="ml-3" title={t('status.reusedHelp')} data-testid="scan-reused">
+                                        {t('status.reused', { count: formatNumber(tree.stats.reusedDirs, locale) })}
+                                    </span>
+                                )}
                                 {tree.stats.skipped > 0 && (
                                     <span className="ml-3 text-amber-400/80" title={t('status.skippedHelp')}>
                                         {t('status.skipped', { count: formatNumber(tree.stats.skipped, locale) })}

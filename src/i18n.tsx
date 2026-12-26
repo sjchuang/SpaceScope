@@ -27,6 +27,7 @@ const en = {
     'toolbar.home': 'Close this folder',
     'toolbar.rescan': 'Rescan',
     'toolbar.rescanHelp': 'Scan this folder again (F5)',
+    'toolbar.rescanHelpQuick': 'Scan this folder again (F5). Folders unchanged since the last scan are not read again; hold Shift to read everything.',
     'toolbar.open': 'Open…',
     'toolbar.openHelp': 'Open another folder (Ctrl+O)',
     'toolbar.colorFolder': 'Color: folders',
@@ -143,6 +144,8 @@ const en = {
     'chart.zoomHint': 'Double-click to look inside',
 
     'status.summary': '{files} files · {folders} folders · scanned in {time}',
+    'status.reused': '{count} unchanged folders reused',
+    'status.reusedHelp': 'Nothing was added to or removed from these folders since the last scan, so they were not read again. A file rewritten in place may show its old size: Shift+F5 reads everything.',
     'status.skipped': '{count} skipped',
     'status.skippedHelp': 'Items that could not be read, usually because access was denied. They are not counted.',
 
@@ -304,6 +307,7 @@ const zhTW: Record<StringKey, string> = {
     'toolbar.home': '關閉這個資料夾',
     'toolbar.rescan': '重新掃描',
     'toolbar.rescanHelp': '重新掃描這個資料夾（F5）',
+    'toolbar.rescanHelpQuick': '重新掃描這個資料夾（F5）。上次掃描後沒有變動的資料夾不會重讀；按住 Shift 可全部重讀。',
     'toolbar.open': '開啟…',
     'toolbar.openHelp': '開啟其他資料夾（Ctrl+O）',
     'toolbar.colorFolder': '配色：資料夾',
@@ -420,6 +424,8 @@ const zhTW: Record<StringKey, string> = {
     'chart.zoomHint': '按兩下可進入查看',
 
     'status.summary': '{files} 個檔案 · {folders} 個資料夾 · 掃描耗時 {time}',
+    'status.reused': '沿用 {count} 個未變動的資料夾',
+    'status.reusedHelp': '這些資料夾在上次掃描後沒有新增或移除任何項目，所以沒有重讀。內容被原地改寫的檔案可能仍顯示舊的大小：按 Shift+F5 可全部重讀。',
     'status.skipped': '略過 {count} 個',
     'status.skippedHelp': '無法讀取的項目（通常是沒有存取權限），不計入大小。',
 

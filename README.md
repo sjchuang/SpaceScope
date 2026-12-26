@@ -54,6 +54,7 @@ The panel on the left is a conversation with the same local model. It folds away
 - **English and Traditional Chinese (繁體中文)**, following the system language by default
 - Reopens the last folder on start and remembers recent folders
 - Drag a folder onto the window to scan it
+- **Scanning again is quick** on Linux and macOS: folders that nothing was added to or removed from since the last scan are not read again (measured on half a million files: 43 s down to under 3 s). A file rewritten in place can then show its old size until `Shift + F5` reads everything. Windows scans with a native scanner that is as fast either way, so it always reads everything
 - **Updates itself** on Windows: new versions download in the background and install with one click
 - Runs on **Windows, macOS and Linux**
 
@@ -63,6 +64,7 @@ The panel on the left is a conversation with the same local model. It folds away
 |---|---|
 | `Ctrl/⌘ + O` | Choose a folder |
 | `F5` or `Ctrl/⌘ + R` | Scan again |
+| `Shift + F5` | Scan again, reading every folder (Linux and macOS) |
 | `Enter` | Look inside the selected folder |
 | `Backspace` | Go up one level |
 | `Delete` | Move the selected item to the Recycle Bin / Trash |

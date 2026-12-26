@@ -841,6 +841,61 @@ console.log('\nSmall window')
 }
 
 // -------------------------------------------------------------------------------------------
+console.log('\nScanning again (as on Linux and macOS)')
+// -------------------------------------------------------------------------------------------
+{
+    const again = createFixture()
+    const { app, page } = await launchApp({ pick: again, env: { ...env, SPACESCOPE_E2E_QUICK_SCAN: '1' } })
+    const reused = async () => Number(/([\d,]+) unchanged/.exec(await page.textContent(tid('scan-reused')))[1].replace(/,/g, ''))
+
+    await step('the first scan of a folder reads everything', async () => {
+        await page.click(tid('pick-folder'))
+        await waitForExplore(page)
+        await expectStats(page, '632 files')
+        assert.equal(await page.locator(tid('scan-reused')).count(), 0)
+    })
+
+    await step('scanning again reuses the folders nothing happened in, and says so', async () => {
+        // A folder changed in the two seconds before a scan is not trusted by the next one
+        await page.waitForTimeout(2300)
+        await page.keyboard.press('F5')
+        await waitForExplore(page)
+        await page.keyboard.press('F5')
+        await waitForExplore(page)
+        await page.waitForSelector(tid('scan-reused'))
+        // All of them but the one empty folder, which costs nothing to read
+        assert.equal(await reused(), 12)
+        await expectStats(page, '632 files')
+        await expectStats(page, '13 folders')
+        assert.match(await page.getAttribute(tid('rescan'), 'title'), /hold Shift to read everything/)
+    })
+
+    await step('what changed on disk is found, and only its folder is read again', async () => {
+        fs.writeFileSync(path.join(again, 'media', 'extra.bin'), Buffer.alloc(4096))
+        fs.rmSync(path.join(again, 'delete-me.bin'))
+        fs.mkdirSync(path.join(again, 'brand-new'))
+        fs.writeFileSync(path.join(again, 'brand-new', 'file.bin'), Buffer.alloc(10))
+        await page.click(tid('rescan'))
+        await waitForExplore(page)
+        await expectStats(page, '633 files')
+        await expectStats(page, '14 folders')
+        // Everything but the top folder, "media", the new folder and the empty one
+        assert.equal(await reused(), 10)
+        const names = await rowNames(page)
+        assert.ok(names.includes('brand-new') && !names.includes('delete-me.bin'))
+    })
+
+    await step('Shift+F5 reads every folder again', async () => {
+        await page.keyboard.press('Shift+F5')
+        await waitForExplore(page)
+        await expectStats(page, '633 files')
+        assert.equal(await page.locator(tid('scan-reused')).count(), 0)
+        assert.equal(await closeApp(app, page), 'clean')
+    })
+    removeDir(again)
+}
+
+// -------------------------------------------------------------------------------------------
 console.log('\nUpdating from inside the app')
 // -------------------------------------------------------------------------------------------
 {

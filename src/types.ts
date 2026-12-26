@@ -24,6 +24,8 @@ export interface ScanProgress {
 
 export interface ScanStats extends ScanProgress {
     durationMs: number
+    /** Folders taken from the previous scan because nothing was added to or removed from them since */
+    reusedDirs?: number
 }
 
 export type ScanResponse =

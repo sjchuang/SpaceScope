@@ -5,7 +5,8 @@ import fs from 'fs/promises'
 import { appendFileSync, mkdirSync, existsSync } from 'fs'
 import { ScanCancelledError, type ScanNode, type DirectoryNode } from './scanner'
 import { scanFolder } from './scanner-native'
-import { packTree } from '../src/lib/treeCodec'
+import { packTree, unpackTree } from '../src/lib/treeCodec'
+import { configureScanStore, loadScan, saveScan, forgetScan } from './scan-store'
 import {
     configureDatabase, initDatabase, closeDatabase, getAppValue, setAppValue,
     getFileAnalysisByModifiedAt, upsertFileAnalysis, getAllAnalysesForDirectory, deleteAnalysesUnder,
@@ -27,6 +28,10 @@ import { version as APP_VERSION } from '../package.json'
 const GITHUB_REPO = 'sjchuang/SpaceScope'
 const RELEASES_PAGE = `https://github.com/${GITHUB_REPO}/releases/latest`
 const MAX_RECENT_FOLDERS = 8
+/** Scans are kept on disk only where the next scan can make use of them */
+// For tests on Windows: scan the way Linux and macOS do, with the JavaScript scanner and kept scans
+const E2E_QUICK_SCAN = !!process.env.SPACESCOPE_E2E_QUICK_SCAN
+const KEEPS_SCANS = process.platform !== 'win32' || E2E_QUICK_SCAN
 const MAX_IMAGE_BYTES_FOR_VISION = 20 * 1024 * 1024
 
 // Same data folder whether started from source or as a packaged app. Tests point it somewhere disposable.
@@ -517,6 +522,7 @@ function registerIpcHandlers(): void {
 
     ipcMain.handle('folder:forgetRecent', (_, folder: string) => {
         setAppValue('recentFolders', getAppValue<string[]>('recentFolders', []).filter(p => p !== folder))
+        if (typeof folder === 'string') forgetScan(path.resolve(folder))
         return getRecentFolders()
     })
 
@@ -528,7 +534,7 @@ function registerIpcHandlers(): void {
 
     // Scanning ------------------------------------------------------------------------------
 
-    ipcMain.handle('scan:start', async (_, target: string) => {
+    ipcMain.handle('scan:start', async (_, target: string, options?: { full?: boolean }) => {
         if (activeScan) activeScan.cancelled = true
         const signal = { cancelled: false }
         activeScan = signal
@@ -536,16 +542,26 @@ function registerIpcHandlers(): void {
             if (typeof target !== 'string' || !(await isDirectory(target))) {
                 return { ok: false, reason: 'not-found' }
             }
+            // What the last scan of this folder found lets this one skip the folders unchanged since
+            // (not on Windows: the native scanner is as fast without it, see isReusable)
+            const kept = options?.full || !KEEPS_SCANS ? null : await loadScan(path.resolve(target))
+            const previous = kept && { root: unpackTree(kept.tree) as DirectoryNode, scannedAt: kept.scannedAt }
+            const startedAt = Date.now()
             const result = await scanFolder(target, {
-                helperPath: scanHelperPath(),
+                helperPath: E2E_QUICK_SCAN ? null : scanHelperPath(),
+                trustFileSystem: E2E_QUICK_SCAN,
                 signal,
+                previous,
                 onProgress: (progress) => send('scan:progress', progress),
             })
             scannedRoot = result.root.path
             rememberFolder(result.root.path)
             setAppValue('folderOpen', true)
             // Packed: a tree of a million plain objects takes many seconds to cross to the window
-            return { ok: true, tree: packTree(result.root, path.sep), stats: result.stats }
+            const tree = packTree(result.root, path.sep)
+            // Kept from before the scan began: a change made while it ran is then looked at again next time
+            if (KEEPS_SCANS) saveScan({ tree, stats: result.stats, scannedAt: startedAt }).catch(e => logError('scan:save', e))
+            return { ok: true, tree, stats: result.stats }
         } catch (e) {
             if (e instanceof ScanCancelledError) return { ok: false, reason: 'cancelled' }
             logError('scan', e)
@@ -798,6 +814,7 @@ if (!app.requestSingleInstanceLock()) {
 
         try {
             configureDatabase(app.getPath('userData'))
+            configureScanStore(app.getPath('userData'))
             initDatabase()
         } catch (e) {
             logError('database', e)

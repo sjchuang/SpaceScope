@@ -33,8 +33,9 @@ export const api = {
     forgetRecent: (path: string): Promise<string[]> => invoke('folder:forgetRecent', path),
     closeFolder: (): Promise<void> => invoke('folder:close'),
 
-    startScan: async (path: string): Promise<ScanResponse> => {
-        const response = await invoke('scan:start', path)
+    /** `full` reads every folder again; otherwise folders unchanged since the last scan are reused */
+    startScan: async (path: string, full = false): Promise<ScanResponse> => {
+        const response = await invoke('scan:start', path, { full })
         // The tree arrives packed (see treeCodec)
         return response.ok ? { ok: true, root: unpackTree(response.tree), stats: response.stats } : response
     },
