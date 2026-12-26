@@ -841,6 +841,68 @@ console.log('\nSmall window')
 }
 
 // -------------------------------------------------------------------------------------------
+console.log('\nWidth of the conversation')
+// -------------------------------------------------------------------------------------------
+{
+    const wide = createFixture()
+    const wideData = makeTempDir('data')
+    const wideOllama = await startFakeOllama()
+    const options = { userData: wideData, pick: wide, env: { ...env, OLLAMA_HOST: wideOllama.url, SPACESCOPE_E2E_SIZE: '1280x820' } }
+    const panelWidth = async (page) => Math.round((await page.locator(tid('expert')).boundingBox()).width)
+    const dragEdge = async (page, distance) => {
+        const edge = await page.locator(tid('expert-resize')).boundingBox()
+        const x = edge.x + edge.width / 2
+        const y = edge.y + edge.height / 2
+        await page.mouse.move(x, y)
+        await page.mouse.down()
+        await page.mouse.move(x + distance, y, { steps: 8 })
+        await page.mouse.up()
+    }
+    let chosen = 0
+
+    await step('dragging the edge changes the width, within limits that keep the chart in reach', async () => {
+        const { app, page } = await launchApp(options)
+        await page.click(tid('pick-folder'))
+        await waitForExplore(page)
+        await page.click(tid('open-expert'))
+        await page.waitForSelector(tid('expert'))
+        await page.waitForTimeout(300)
+        const before = await panelWidth(page)
+        await dragEdge(page, 80)
+        assert.equal(await panelWidth(page), before + 80)
+        await shot(page, 'conversation-wider')
+        await dragEdge(page, 700)
+        const chart = await page.locator('svg[role="img"]').first().boundingBox()
+        assert.ok(chart.width >= 200, `the chart is still there (${chart.width})`)
+        await shot(page, 'conversation-widest')
+        await dragEdge(page, -900)
+        assert.equal(await panelWidth(page), 300)
+        await page.focus(tid('expert-resize'))
+        await page.keyboard.press('ArrowRight')
+        chosen = await panelWidth(page)
+        assert.equal(chosen, 320)
+        await page.click(tid('expert-close'))
+        await page.click(tid('open-expert'))
+        await page.waitForSelector(tid('expert'))
+        assert.equal(await panelWidth(page), chosen, 'folding it away keeps the width')
+        await closeApp(app, page)
+    })
+
+    await step('the width is still there after a restart, and a double-click resets it', async () => {
+        const { app, page } = await launchApp(options)
+        await page.waitForSelector(tid('expert'), { timeout: 15000 })
+        await page.waitForTimeout(300)
+        assert.equal(await panelWidth(page), chosen)
+        await page.dblclick(tid('expert-resize'))
+        await page.waitForTimeout(100)
+        assert.ok(await panelWidth(page) > 400, 'back to the automatic width')
+        await closeApp(app, page)
+    })
+    await wideOllama.close()
+    removeDir(wide)
+}
+
+// -------------------------------------------------------------------------------------------
 console.log('\nScanning again (as on Linux and macOS)')
 // -------------------------------------------------------------------------------------------
 {

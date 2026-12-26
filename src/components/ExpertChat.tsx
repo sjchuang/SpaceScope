@@ -10,8 +10,10 @@ import { EXPERT_TOOLS, describeScan, resolveNode, runExpertTool, type ExpertActi
 import { MAX_ATTACHMENTS, composeMessage, type AttachmentChip, type AttachmentData } from '../lib/attachments'
 import { pickModel } from '../lib/models'
 import { formatBytes } from '../lib/format'
+import { loadPanelWidth, panelWidthCss, savePanelWidth } from '../lib/panelWidth'
 import { Markdown } from './Markdown'
 import { ModelPicker, type ModelPulls } from './ModelPicker'
+import { PanelResizer } from './PanelResizer'
 
 export interface ExpertScan {
     root: TreeNode
@@ -110,6 +112,8 @@ export function ExpertChat(props: ExpertChatProps) {
     const [attachments, setAttachments] = useState<AttachmentData[]>([])
     const [reading, setReading] = useState(0)
     const [dragging, setDragging] = useState(false)
+    const [width, setWidth] = useState(loadPanelWidth)
+    const panelRef = useRef<HTMLElement>(null)
 
     // What the model has seen so far. Kept apart from what is on screen: it also holds tool results.
     const history = useRef<ExpertMessage[]>([])
@@ -522,8 +526,10 @@ export function ExpertChat(props: ExpertChatProps) {
 
     return (
         <section
+            ref={panelRef}
+            style={{ width: panelWidthCss(width) }}
             // Always beside the rest, never over it: the toolbar and the chart stay reachable in a narrow window
-            className={`relative w-[clamp(300px,34vw,440px)] shrink-0 flex flex-col border-r border-white/10 bg-[#0c111d] expert-panel ${dragging ? 'is-dragging' : ''}`}
+            className={`relative shrink-0 flex flex-col border-r border-white/10 bg-[#0c111d] expert-panel ${dragging ? 'is-dragging' : ''}`}
             data-testid="expert"
             onKeyDown={(e) => {
                 if (e.key !== 'Escape') return
@@ -542,6 +548,7 @@ export function ExpertChat(props: ExpertChatProps) {
                 attach([...e.dataTransfer.files].map(file => (file as File & { path?: string }).path || ''))
             }}
         >
+            <PanelResizer panel={panelRef} width={width} onChange={(next) => { setWidth(next); savePanelWidth(next) }} />
             <header className="shrink-0 flex items-center gap-1 px-2 h-12 border-b border-white/5">
                 <button
                     onClick={() => setView(view === 'history' ? 'chat' : 'history')}

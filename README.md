@@ -38,7 +38,7 @@ SpaceScope can ask a language model running on your own computer through [Ollama
 - Results are remembered until the file changes
 
 ### Talk to a data management expert
-The panel on the left is a conversation with the same local model. It folds away to a narrow strip and comes back with `Ctrl/⌘ + E`.
+The panel on the left is a conversation with the same local model. It folds away to a narrow strip and comes back with `Ctrl/⌘ + E`. Drag its right edge to make it wider or narrower; the width is remembered, and a double-click on the edge resets it.
 
 - **Conversations are kept**: browse, search, rename, continue or delete earlier ones. They are stored on your computer only
 - **Attach files to analyse** with the paperclip or by dropping them on the panel: text, CSV, Excel, Word and PowerPoint files, and pictures. Long files are given to the model in part, and it is told so
