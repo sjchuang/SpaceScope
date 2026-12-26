@@ -108,7 +108,24 @@ Prefer a regular installer? Download `SpaceScope-Setup-<version>.exe` from the [
 curl -fsSL https://raw.githubusercontent.com/sjchuang/SpaceScope/main/install.sh | sh
 ```
 
-This builds the latest release from source into `~/.spacescope` and adds a `spacescope` launcher to `~/.local/bin` (make sure that directory is on your `PATH`). It requires **git** and **Node.js 18+**. Run the same command again to update; the app tells you when a new version is out.
+This builds the latest release from source into `~/.spacescope` and adds a `spacescope` launcher to `~/.local/bin` (make sure that directory is on your `PATH`). On Linux it also adds SpaceScope to the applications menu. It requires **git**, **curl** and **Node.js 18+**.
+
+The build takes a few minutes, most of it downloading Electron. The installer shows two steps with a dot every five seconds; if a step fails it prints the end of the output and keeps all of it in `~/.spacescope/install.log`.
+
+Start the app with `spacescope`. Run the install command again to update; the app tells you when a new version is out.
+
+#### Linux: the sandbox
+
+Ubuntu 23.10 and later, and some other distributions, do not let ordinary programs create the isolated environment that Electron's sandbox needs. On such a system `spacescope` starts **without the sandbox** and says so in the terminal. To turn the sandbox on, run this once:
+
+```bash
+sudo chown root:root ~/.spacescope/app/node_modules/electron/dist/chrome-sandbox
+sudo chmod 4755 ~/.spacescope/app/node_modules/electron/dist/chrome-sandbox
+```
+
+Updating replaces that file, so run the two commands again after each update.
+
+If you installed before this was handled and see `The SUID sandbox helper binary was found, but is not configured correctly`, run the install command again or use the two commands above.
 
 ### Installer options
 
@@ -134,7 +151,8 @@ curl -fsSL https://raw.githubusercontent.com/sjchuang/SpaceScope/main/install.sh
 ### Uninstalling
 
 - **Windows**: delete `%LOCALAPPDATA%\Programs\SpaceScope` and the **SpaceScope** shortcut in the Start Menu
-- **macOS / Linux**: `rm -rf ~/.spacescope ~/.local/bin/spacescope`
+- **macOS**: `rm -rf ~/.spacescope ~/.local/bin/spacescope`
+- **Linux**: `rm -rf ~/.spacescope ~/.local/bin/spacescope ~/.local/share/applications/spacescope.desktop`
 
 ### Optional extras
 
