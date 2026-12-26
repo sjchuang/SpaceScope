@@ -46,12 +46,35 @@ mkdir -p "$INSTALL_DIR"
 git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$TAG" \
     "https://github.com/$REPO.git" "$APP_DIR.new" || fail "could not download $TAG."
 
-echo "Installing dependencies and building (this can take a few minutes)..."
-(
-    cd "$APP_DIR.new"
-    npm install --no-audit --no-fund
-    npm run build
-) || fail "build failed."
+# Runs one step quietly: npm prints pages of warnings about packages of packages that mean
+# nothing to someone installing an app. The output is kept, and shown only when the step fails.
+LOG="$INSTALL_DIR/install.log"
+: >"$LOG"
+run_step() {
+    label=$1
+    shift
+    printf '%s' "$label"
+    ( cd "$APP_DIR.new" && "$@" ) >>"$LOG" 2>&1 &
+    pid=$!
+    waited=0
+    while kill -0 "$pid" 2>/dev/null; do
+        sleep 1
+        waited=$((waited + 1))
+        [ $((waited % 5)) -eq 0 ] && printf '.'
+    done
+    if wait "$pid"; then
+        echo " done (${waited}s)"
+    else
+        echo " failed"
+        echo "" >&2
+        tail -n 40 "$LOG" >&2
+        fail "$label did not finish. The full output is in $LOG"
+    fi
+}
+
+echo "This takes a few minutes. A dot appears every 5 seconds while it works."
+run_step "[1/2] Downloading dependencies" npm install --no-audit --no-fund --loglevel=error
+run_step "[2/2] Building" npm run build
 
 rm -rf "$APP_DIR"
 mv "$APP_DIR.new" "$APP_DIR"
