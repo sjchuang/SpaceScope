@@ -82,7 +82,27 @@ mv "$APP_DIR.new" "$APP_DIR"
 mkdir -p "$BIN_DIR"
 cat >"$BIN_DIR/spacescope" <<LAUNCHER
 #!/bin/sh
-cd "$APP_DIR" && exec ./node_modules/.bin/electron . "\$@"
+cd "$APP_DIR" || exit 1
+
+# Electron's sandbox needs one of two things on Linux: user namespaces that ordinary programs
+# may create, or its helper owned by root with the setuid bit. Ubuntu 23.10 and later switch
+# the first off, and an install without sudo cannot do the second: Electron then refuses to
+# start at all. In that case the app starts without the sandbox and says how to turn it on.
+if [ "\$(uname -s)" = "Linux" ]; then
+    helper="$APP_DIR/node_modules/electron/dist/chrome-sandbox"
+    setting() { cat "\$1" 2>/dev/null || echo "\$2"; }
+    if [ -u "\$helper" ] && [ "\$(stat -c %u "\$helper" 2>/dev/null)" = "0" ]; then
+        :
+    elif [ "\$(setting /proc/sys/kernel/apparmor_restrict_unprivileged_userns 0)" = "1" ] ||
+        [ "\$(setting /proc/sys/kernel/unprivileged_userns_clone 1)" = "0" ] ||
+        [ "\$(setting /proc/sys/user/max_user_namespaces 1)" = "0" ]; then
+        echo "SpaceScope: this system does not let the browser sandbox start, so it is running without it." >&2
+        echo "To turn the sandbox on, run this once:" >&2
+        echo "  sudo chown root:root \"\$helper\" && sudo chmod 4755 \"\$helper\"" >&2
+        exec ./node_modules/.bin/electron . --no-sandbox "\$@"
+    fi
+fi
+exec ./node_modules/.bin/electron . "\$@"
 LAUNCHER
 chmod +x "$BIN_DIR/spacescope"
 
