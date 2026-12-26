@@ -110,11 +110,14 @@ Prefer a regular installer? Download `SpaceScope-Setup-<version>.exe` from the [
 curl -fsSL https://raw.githubusercontent.com/sjchuang/SpaceScope/main/install.sh | sh
 ```
 
-This builds the latest release from source into `~/.spacescope` and adds a `spacescope` launcher to `~/.local/bin` (make sure that directory is on your `PATH`). On Linux it also adds SpaceScope to the applications menu. It requires **git**, **curl** and **Node.js 18+**.
+This builds the latest release from source and adds a `spacescope` launcher to `~/.local/bin` (make sure that directory is on your `PATH`). It requires **git**, **curl** and **Node.js 18+**.
 
-The build takes a few minutes, most of it downloading Electron. The installer shows two steps with a dot every five seconds; if a step fails it prints the end of the output and keeps all of it in `~/.spacescope/install.log`.
+- **macOS**: you get a regular **SpaceScope** app in `/Applications` (or `~/Applications` if your account cannot write there), which you can open from Launchpad or Spotlight and keep in the Dock
+- **Linux**: the app lives in `~/.spacescope` and is added to the applications menu
 
-Start the app with `spacescope`. Run the install command again to update; the app tells you when a new version is out.
+The build takes a few minutes, most of it downloading Electron. The installer shows each step with a dot every five seconds; if a step fails it prints the end of the output and keeps all of it in `~/.spacescope/install.log`.
+
+Start it like any other app, or with `spacescope`. Run the install command again to update; the app tells you when a new version is out.
 
 #### Linux: the sandbox
 
@@ -137,7 +140,8 @@ Both installers read optional environment variables:
 |----------|-----------|---------|
 | `SPACESCOPE_VERSION` | both | Install a specific version (e.g. `0.1.0`) instead of the latest |
 | `SPACESCOPE_INSTALL_DIR` | Windows | Install location |
-| `SPACESCOPE_HOME` | macOS / Linux | Install location |
+| `SPACESCOPE_HOME` | macOS / Linux | Build and log location; on Linux also where the app is installed |
+| `SPACESCOPE_APPS_DIR` | macOS | Where `SpaceScope.app` is placed |
 | `SPACESCOPE_BIN_DIR` | macOS / Linux | Where the `spacescope` launcher is placed |
 
 ```powershell
@@ -153,7 +157,7 @@ curl -fsSL https://raw.githubusercontent.com/sjchuang/SpaceScope/main/install.sh
 ### Uninstalling
 
 - **Windows**: delete `%LOCALAPPDATA%\Programs\SpaceScope` and the **SpaceScope** shortcut in the Start Menu
-- **macOS**: `rm -rf ~/.spacescope ~/.local/bin/spacescope`
+- **macOS**: move **SpaceScope** from Applications to the Trash, then `rm -rf ~/.spacescope ~/.local/bin/spacescope`
 - **Linux**: `rm -rf ~/.spacescope ~/.local/bin/spacescope ~/.local/share/applications/spacescope.desktop`
 
 ### Optional extras
