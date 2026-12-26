@@ -858,6 +858,7 @@ console.log('\nWidth of the conversation')
         await page.mouse.move(x + distance, y, { steps: 8 })
         await page.mouse.up()
     }
+    let automatic = 0
     let chosen = 0
 
     await step('dragging the edge changes the width, within limits that keep the chart in reach', async () => {
@@ -867,9 +868,10 @@ console.log('\nWidth of the conversation')
         await page.click(tid('open-expert'))
         await page.waitForSelector(tid('expert'))
         await page.waitForTimeout(300)
-        const before = await panelWidth(page)
-        await dragEdge(page, 80)
-        assert.equal(await panelWidth(page), before + 80)
+        automatic = await panelWidth(page)
+        // A small step: the screen of a CI runner is 1024 wide, which leaves room for little more
+        await dragEdge(page, 20)
+        assert.equal(await panelWidth(page), automatic + 20)
         await shot(page, 'conversation-wider')
         await dragEdge(page, 700)
         const chart = await page.locator('svg[role="img"]').first().boundingBox()
@@ -895,7 +897,7 @@ console.log('\nWidth of the conversation')
         assert.equal(await panelWidth(page), chosen)
         await page.dblclick(tid('expert-resize'))
         await page.waitForTimeout(100)
-        assert.ok(await panelWidth(page) > 400, 'back to the automatic width')
+        assert.equal(await panelWidth(page), automatic, 'back to the automatic width')
         await closeApp(app, page)
     })
     await wideOllama.close()
